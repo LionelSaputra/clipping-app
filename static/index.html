@@ -451,7 +451,6 @@ const LABEL = {queued: "Antre", captions: "Membaca caption", transcribing: "Tran
   audio: "Menganalisis audio",
   picking: "AI memilih momen", review: "Menunggu pilihanmu", downloading: "Mengunduh", subtitle: "Subtitle",
   rendering: "Render", uploading: "Upload ke Drive", done: "Selesai", error: "Gagal", cancelled: "Dibatalkan"};
-const IDLE = ["done", "error", "cancelled", "review"];
 // the job's journey; the current stage is the only thing drawn in the reserved run colour
 const STAGES = [["Ambil video + caption", ["queued", "captions", "transcribing"]], ["Analisis audio & live chat", ["audio", "chat"]],
   ["AI memilih momen", ["picking"]], ["Pilih momen", ["review"]], ["Render clip", ["downloading", "subtitle", "rendering"]],
@@ -799,7 +798,7 @@ function jobActions(job) {
     b.type = "button"; b.className = "btn"; b.textContent = label; box.append(b);
     b.onclick = async () => { b.disabled = true; try { await onclick(); } finally { b.disabled = false; } };  // no double requests
   };
-  if (!IDLE.includes(job.status)) {
+  if (!job.idle) {
     btn("Batalkan", async () => { try { await post(`/api/jobs/${job.id}/cancel`); poll(job.id); } catch (err) { say(box, err.message); } });
   } else {
     if (driveReady && (job.clips || []).some(c => c.local && !c.drive_id))
@@ -816,12 +815,12 @@ function jobActions(job) {
 }
 
 function stagesView(job) {
-  const running = !IDLE.includes(job.status) || job.status === "review";
+  const running = !job.idle || job.status === "review";
   $("#stages").hidden = $("#track").hidden = !running;
   if (!running) return;
   const shown = STAGES.filter(([, ss]) => !ss.includes("review") || job.settings?.review || job.status === "review");
   // a re-render or upload waiting for the lock is past the analysis, not back at the start
-  const status = job.status !== "queued" || !job.candidates ? job.status : /upload/i.test(job.message) ? "uploading" : "downloading";
+  const status = {render: "downloading", upload: "uploading"}[job.queued_for] || job.status;
   const idx = shown.findIndex(([, ss]) => ss.includes(status));
   $("#stages").innerHTML = shown.map(([label, ss], i) => {
     const cls = i < idx ? "ok" : i === idx ? (job.status === "review" ? "wait" : "now") : "";
@@ -833,7 +832,7 @@ function stagesView(job) {
 function reviewPanel(job) {
   const box = $("#review");
   const cands = job.candidates || [];
-  if (!cands.length || !IDLE.includes(job.status)) { box.innerHTML = ""; return; }  // failed renders can be retried
+  if (!cands.length || !job.idle) { box.innerHTML = ""; return; }  // failed renders can be retried
   const inReview = job.status === "review";
   const made = new Set((job.clips || []).map(c => c.candidate));
   const left = cands.filter((c, i) => !made.has(i)).length;
@@ -910,7 +909,7 @@ function show(job) {
     statusKey = sk;
     say($("#jobactions"), "");  // an action's error belongs to the state it failed in
     const st = $("#status");
-    st.className = job.status === "error" ? "error" : IDLE.includes(job.status) ? "" : "run";
+    st.className = job.status === "error" ? "error" : job.idle ? "" : "run";
     st.innerHTML = `<span class="stag">${esc(LABEL[job.status] || job.status)}</span>${esc(job.message || "")}` + (job.error ? "\n" + esc(job.error) : "");
     $("#jobhead").innerHTML = job.title ? `<a href="${esc(job.url)}" target="_blank" rel="noopener">${esc(job.title)}</a>` : esc(job.url || "");
     $("#jobdate").textContent = fmtDate(job.created);
@@ -946,7 +945,7 @@ function show(job) {
 // elapsed time, and once a clip is done an estimate for the rest (average time per clip so far)
 const mins = s => { const m = Math.round(s / 60); return s < 60 ? "kurang dari 1 mnt" : m < 60 ? `${m} mnt` : `${Math.floor(m / 60)} j ${m % 60} mnt`; };  // round once, then split: never "60 mnt"
 function timing(job) {
-  if (!job.run_started || !job.server_now || IDLE.includes(job.status) || job.status === "queued") return "";
+  if (!job.run_started || !job.server_now || job.idle || job.status === "queued") return "";
   const r = job.render, parts = [`${mins(job.server_now - job.run_started)} berjalan`];
   if (r && r.done > 0 && r.done < r.total) {
     parts.push(`clip ${r.done}/${r.total} jadi`, `sisa ±${mins((job.server_now - r.since) / r.done * (r.total - r.done))}`);
@@ -979,7 +978,7 @@ async function poll(id) {
   }
   if (location.hash.slice(1) !== id) return;  // user moved on while we were fetching
   show(job);
-  if (!IDLE.includes(job.status)) { clearTimeout(timer); timer = setTimeout(() => poll(id), 3000); }
+  if (!job.idle) { clearTimeout(timer); timer = setTimeout(() => poll(id), 3000); }
 }
 
 const BADGE = s => s === "done" ? "done" : s === "error" ? "error" : s === "review" ? "review" : s === "cancelled" ? "" : "run";
@@ -1000,7 +999,7 @@ async function loadHistory() {
   const again = !!list.querySelector(".jobrow");  // a poll refresh: rows are already on screen
   list.innerHTML = jobs.length ? "" : `<div class="panel empty"><b>Belum ada job</b>Clip yang kamu buat akan tercatat di sini.</div>`;
   for (const j of jobs) {
-    const running = !IDLE.includes(j.status);
+    const running = !j.idle;
     const row = document.createElement("div");
     row.className = "jobrow";
     if (again) row.style.animation = "none"; else row.style.setProperty("--i", Math.min(list.children.length, 8));
@@ -1022,7 +1021,7 @@ async function loadHistory() {
     };
     list.append(row);
   }
-  if (jobs.some(j => !IDLE.includes(j.status))) { clearTimeout(timer); timer = setTimeout(loadHistory, 4000); }
+  if (jobs.some(j => !j.idle)) { clearTimeout(timer); timer = setTimeout(loadHistory, 4000); }
 }
 
 function refreshCount() {
