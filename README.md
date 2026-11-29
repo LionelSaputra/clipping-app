@@ -147,6 +147,10 @@ Nilai yang diisi di menu Pengaturan disimpan di `jobs/_config.json` dan mengalah
 ## Tes
 
 ```powershell
+pip install pytest
+```
+
+```powershell
 python -m pytest -q
 ```
 

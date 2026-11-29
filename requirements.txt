@@ -4,5 +4,4 @@ yt-dlp[default]  # includes the YouTube JS challenge solver (needs node or deno 
 faster-whisper
 opencv-python-headless<5  # 5.x dropped CascadeClassifier
 anthropic
-pytest
 truststore

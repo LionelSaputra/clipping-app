@@ -944,7 +944,7 @@ function show(job) {
 }
 
 // elapsed time, and once a clip is done an estimate for the rest (average time per clip so far)
-const mins = s => s < 60 ? "kurang dari 1 mnt" : s < 3600 ? `${Math.round(s / 60)} mnt` : `${Math.floor(s / 3600)} j ${Math.round(s % 3600 / 60)} mnt`;
+const mins = s => { const m = Math.round(s / 60); return s < 60 ? "kurang dari 1 mnt" : m < 60 ? `${m} mnt` : `${Math.floor(m / 60)} j ${m % 60} mnt`; };  // round once, then split: never "60 mnt"
 function timing(job) {
   if (!job.run_started || !job.server_now || IDLE.includes(job.status) || job.status === "queued") return "";
   const r = job.render, parts = [`${mins(job.server_now - job.run_started)} berjalan`];
