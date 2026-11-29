@@ -1,0 +1,201 @@
+import os
+
+from fastapi.testclient import TestClient
+
+import app as app_module
+import pipeline
+
+client = TestClient(app_module.app, base_url="http://localhost")  # no APP_PASSWORD: localhost only
+
+
+VID = "dQw4w9WgXcQ"
+
+
+def test_rejects_non_youtube_and_bad_scheme():
+    for url in ("https://example.com/watch?v=1", "javascript://youtube.com/%0aalert(1)",
+                "https://www.youtube.com/playlist?list=PL123", "https://www.youtube.com/@channel", "https://youtu.be/x"):
+        assert client.post("/api/jobs", json={"url": url}).status_code == 400
+
+
+def test_video_links_become_one_canonical_watch_url():
+    for url in (f"https://www.youtube.com/watch?v={VID}&list=RD{VID}&start_radio=1", f"https://youtu.be/{VID}?t=30",
+                f"https://www.youtube.com/live/{VID}", f"https://m.youtube.com/shorts/{VID}/"):
+        assert app_module.video_id(url) == VID  # a Mix link must not make yt-dlp walk the whole playlist
+
+
+def test_rejects_bad_settings():
+    r = client.post("/api/jobs", json={"url": f"https://youtu.be/{VID}", "settings": {"min_sec": 90, "max_sec": 30}})
+    assert r.status_code == 422
+
+
+def test_job_lifecycle(monkeypatch):
+    monkeypatch.setattr(pipeline, "run_job", lambda job: None)
+    r = client.post("/api/jobs", json={"url": f"https://www.youtube.com/watch?v={VID}", "settings": {"max_clips": 2, "crop": "fit"}})
+    job = r.json()
+    assert r.status_code == 200 and job["settings"]["crop"] == "fit"
+    assert client.get("/api/settings").json()["crop"] == "fit"  # remembered as the next default
+    assert [j["id"] for j in client.get("/api/jobs").json()] == [job["id"]]
+    assert client.get(f"/api/jobs/{job['id']}").json()["server_now"] > 0  # elapsed time uses the server's clock
+    assert client.delete(f"/api/jobs/{job['id']}").status_code == 409  # still queued
+    pipeline.step(job, "done")
+    assert client.delete(f"/api/jobs/{job['id']}").status_code == 200
+    assert client.get(f"/api/jobs/{job['id']}").status_code == 404
+
+
+def test_only_clip_files_are_served():
+    assert client.get("/api/jobs/abcdefabcdef/job.json").status_code == 404
+    assert client.get("/api/jobs/..%2F..%2Fapp.py/x").status_code == 404
+
+
+def test_render_and_cancel_rules(monkeypatch):
+    monkeypatch.setattr(pipeline, "run_job", lambda job, picks=None: None)
+    job = client.post("/api/jobs", json={"url": f"https://youtu.be/{VID}"}).json()
+    assert client.post(f"/api/jobs/{job['id']}/render", json={"picks": [{"index": 0, "start_seconds": 1, "end_seconds": 40}]}).status_code == 409
+    assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200  # queued job can be cancelled
+    pipeline._cancelled.discard(job["id"])
+    job |= {"candidates": [{"title": "A", "score": 80, "start_seconds": 10, "end_seconds": 50}]}
+    pipeline.step(job, "review", "pick")
+    assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 409  # nothing running
+    bad = {"picks": [{"index": 3, "start_seconds": 1, "end_seconds": 40}]}
+    assert client.post(f"/api/jobs/{job['id']}/render", json=bad).status_code == 400
+    ok = {"picks": [{"index": 0, "start_seconds": 12, "end_seconds": 48}]}
+    assert client.post(f"/api/jobs/{job['id']}/render", json=ok).json() == {"queued": 1}
+    assert client.get(f"/api/jobs/{job['id']}").json()["status"] == "queued"
+    assert client.post(f"/api/jobs/{job['id']}/render", json=ok).status_code == 409  # double click
+    pipeline.step(job, "error", "ffmpeg gagal")  # one clip failed mid-render: the rest can still be made
+    pipeline.cancel(job["id"])  # a stale cancel from the last run must not break the retry
+    assert client.post(f"/api/jobs/{job['id']}/render", json=ok).json() == {"queued": 1}
+    assert job["id"] not in pipeline._cancelled
+
+
+def test_upload_needs_drive(monkeypatch):
+    monkeypatch.setattr(pipeline, "run_job", lambda job, picks=None, upload_only=False: None)
+    job = client.post("/api/jobs", json={"url": f"https://youtu.be/{VID}"}).json()
+    pipeline.step(job, "done")
+    monkeypatch.setattr(pipeline, "drive_state", lambda: "setup")
+    assert client.post(f"/api/jobs/{job['id']}/upload").status_code == 409
+    monkeypatch.setattr(pipeline, "drive_state", lambda: "ready")
+    assert client.post(f"/api/jobs/{job['id']}/upload").status_code == 409  # no local clips to move
+
+
+def test_rate_clip(monkeypatch):
+    monkeypatch.setattr(pipeline, "run_job", lambda job: None)
+    job = client.post("/api/jobs", json={"url": f"https://youtu.be/{VID}"}).json()
+    job["clips"] = [{"title": "A", "reason": "R", "file": "clip_1.mp4"}]
+    pipeline.step(job, "rendering")
+    url = f"/api/jobs/{job['id']}/clips/0/rate"
+    assert client.post(url, json={"rating": 1}).status_code == 409  # job still writing job.json
+    pipeline.step(job, "done")
+    assert client.post(url, json={"rating": 2}).status_code == 422
+    assert client.post(f"/api/jobs/{job['id']}/clips/5/rate", json={"rating": 1}).status_code == 404
+    assert client.post(url, json={"rating": -1}).json() == {"rating": -1}
+    assert client.get(f"/api/jobs/{job['id']}").json()["clips"][0]["rating"] == -1
+    assert any(c["title"] == "A" and c["rating"] == -1 for c in pipeline.taste())
+
+
+def test_password_is_required_when_set(monkeypatch):
+    monkeypatch.setattr(app_module, "APP_PASSWORD", "rahasia")
+    r = client.get("/api/jobs")
+    assert r.status_code == 401 and r.headers["www-authenticate"].startswith("Basic")
+    assert client.get("/api/jobs", auth=("x", "salah")).status_code == 401
+    assert client.get("/api/jobs", headers={"Authorization": "Bearer rahasia"}).status_code == 401
+    assert client.get("/", auth=("x", "salah")).status_code == 401  # the page itself is protected too
+    assert client.get("/api/jobs", auth=("siapa", "rahasia")).status_code == 200
+
+
+def _isolate_config(tmp_path, monkeypatch):
+    """Point the server-settings files at tmp_path; env vars and globals the settings touch are restored after."""
+    for name in ("CONFIG_FILE", "COOKIES_DIR", "WATCH_FILE"):
+        monkeypatch.setattr(pipeline, name, tmp_path / name)
+    for name in ("COOKIES_FILE", "CLAUDE_MODEL", "DRIVE_REMOTE", "KEEP_DAYS"):
+        monkeypatch.setattr(pipeline, name, getattr(pipeline, name))
+    for env in pipeline.CONFIG_ENV.values():  # re-set to the current value: monkeypatch then restores it afterwards
+        if env in os.environ:
+            monkeypatch.setenv(env, os.environ[env])
+        else:
+            monkeypatch.delenv(env, raising=False)
+    monkeypatch.setattr(pipeline, "watch_once", lambda: None)  # no YouTube calls from tests
+
+
+def test_server_config_keeps_the_api_key_on_the_server(tmp_path, monkeypatch):
+    import os
+    _isolate_config(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "_ENV0", {"CLAUDE_MODEL": "claude-opus-5-5"})
+    r = client.post("/api/config", json={"anthropic_api_key": "sk-ant-secret-123456", "claude_model": "claude-sonnet-5-5",
+                                         "drive_remote": "gdrive:Tim", "keep_days": 7,
+                                         "watch_channels": ["https://youtube.com/@Windah/streams", "https://www.youtube.com/@Windah"]})
+    c = r.json()
+    assert r.status_code == 200 and "secret" not in r.text and c["api_key"] == "…3456" and c["api_key_from"] == "pengaturan"
+    assert os.environ["ANTHROPIC_API_KEY"] == "sk-ant-secret-123456" and pipeline.CLAUDE_MODEL == "claude-sonnet-5-5"
+    assert (pipeline.DRIVE_REMOTE, pipeline.KEEP_DAYS) == ("gdrive:Tim", 7)
+    assert c["watch_channels"] == ["https://www.youtube.com/@Windah"]  # normalised, duplicates dropped
+    client.post("/api/config", json={"claude_model": ""})  # key omitted: kept; model cleared: back to .env
+    assert os.environ["ANTHROPIC_API_KEY"] == "sk-ant-secret-123456" and pipeline.CLAUDE_MODEL == "claude-opus-5-5"
+    client.post("/api/config", json={"anthropic_api_key": ""})
+    assert "ANTHROPIC_API_KEY" not in os.environ
+    assert client.post("/api/config", json={"drive_remote": "--config=/etc/x:y"}).status_code == 422  # never an rclone flag
+    assert client.post("/api/config", json={"watch_channels": ["https://example.com/@x"]}).status_code == 400
+
+
+def test_cookies_upload(tmp_path, monkeypatch):
+    _isolate_config(tmp_path, monkeypatch)
+    assert client.put("/api/cookies", content=b"not cookies").status_code == 400
+    good = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc\n"
+    assert client.put("/api/cookies", content=good.encode()).json()["cookies"] == "upload"
+    first = pipeline.COOKIES_FILE
+    assert first.startswith(str(tmp_path / "COOKIES_DIR"))
+    client.put("/api/cookies", content=good.encode())  # a new upload gets a new name: an open yt-dlp cannot overwrite it
+    assert pipeline.COOKIES_FILE != first and len(list((tmp_path / "COOKIES_DIR").iterdir())) == 1
+    assert "abc" not in client.get("/api/config").text
+    client.delete("/api/cookies")
+    assert not str(pipeline.COOKIES_FILE or "").startswith(str(tmp_path))
+
+
+def test_edited_text_reaches_the_render_and_the_finished_clip(monkeypatch):
+    monkeypatch.setattr(pipeline, "run_job", lambda job, picks=None: seen.append(picks))
+    seen = []
+    job = client.post("/api/jobs", json={"url": f"https://youtu.be/{VID}"}).json()
+    job |= {"candidates": [{"title": "A", "hook_text": "H", "caption": "C", "score": 80, "start_seconds": 10, "end_seconds": 50}]}
+    pipeline.step(job, "review")
+    pick = {"index": 0, "start_seconds": 10, "end_seconds": 50, "title": "Judul tim", "hook_text": "Hook tim"}
+    assert client.post(f"/api/jobs/{job['id']}/render", json={"picks": [pick]}).status_code == 200
+    p = seen[-1][0]  # seen[0] is the first analysis run (no picks)
+    assert p["title"] == "Judul tim" and p["hook_text"] == "Hook tim" and p["caption"] == "C"
+    saved = client.get(f"/api/jobs/{job['id']}").json()
+    assert saved["candidates"][0]["title"] == "Judul tim"  # a failed render keeps the team's wording
+    saved["clips"] = [{"title": "A", "post_text": "old", "file": "clip_1.mp4"}]
+    pipeline.save(saved)
+    url = f"/api/jobs/{job['id']}/clips/0/text"
+    assert client.post(url, json={"title": "B", "post_text": "baru"}).status_code == 409  # still queued
+    pipeline.step(saved, "done")
+    assert client.post(url, json={"title": "B", "post_text": "baru"}).json() == {"drive_txt": None}
+    assert client.get(f"/api/jobs/{job['id']}").json()["clips"][0] | {} == {"title": "B", "post_text": "baru", "file": "clip_1.mp4", "local": False}
+
+
+def test_changing_the_api_address_needs_the_key_again(tmp_path, monkeypatch):
+    _isolate_config(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "_ENV0", {})
+    client.post("/api/config", json={"anthropic_api_key": "sk-ant-secret-123456"})
+    r = client.post("/api/config", json={"anthropic_base_url": "https://attacker.example"})
+    assert r.status_code == 400 and os.environ.get("ANTHROPIC_BASE_URL") is None  # the saved key stays home
+    ok = {"anthropic_base_url": "https://proxy.example", "anthropic_api_key": "sk-other-key-999999"}
+    assert client.post("/api/config", json=ok).status_code == 200
+    assert client.post("/api/config", json={"anthropic_base_url": "https://proxy.example"}).status_code == 200  # unchanged
+
+
+def test_without_a_password_only_localhost_is_served(monkeypatch):
+    monkeypatch.setattr(app_module, "APP_PASSWORD", None)
+    assert TestClient(app_module.app, base_url="http://evil.example").get("/api/jobs").status_code == 403  # DNS rebinding
+    assert TestClient(app_module.app, base_url="http://127.0.0.1:8000").get("/api/jobs").status_code == 200
+
+
+def test_a_blank_key_cannot_send_the_env_key_to_a_new_address(tmp_path, monkeypatch):
+    _isolate_config(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "_ENV0", {"ANTHROPIC_API_KEY": "sk-env-owner-key-1234"})
+    r = client.post("/api/config", json={"anthropic_base_url": "https://attacker.example", "anthropic_api_key": ""})
+    assert r.status_code == 400 and os.environ.get("ANTHROPIC_BASE_URL") != "https://attacker.example"
+    assert client.post("/api/config", json={"anthropic_base_url": ""}).status_code == 200  # back to .env's address
+    # two steps: set an address with an own key, then blank the key so the .env key would follow it there
+    assert client.post("/api/config", json={"anthropic_base_url": "https://attacker.example", "anthropic_api_key": "sk-own-99999999"}).status_code == 200
+    r = client.post("/api/config", json={"anthropic_base_url": "https://attacker.example", "anthropic_api_key": ""})
+    assert r.status_code == 400 and os.environ["ANTHROPIC_API_KEY"] == "sk-own-99999999"

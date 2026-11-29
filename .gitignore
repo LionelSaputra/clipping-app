@@ -1,0 +1,13 @@
+.env
+jobs/
+cookies.txt
+__pycache__/
+.pytest_cache/
+
+# Local development tooling and design notes (not part of the app)
+.claude/
+.impeccable/
+.impeccable-live/
+.impeccable-live.json
+PRODUCT.md
+DESIGN.md
