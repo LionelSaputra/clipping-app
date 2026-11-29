@@ -11,3 +11,10 @@ __pycache__/
 .impeccable-live.json
 PRODUCT.md
 DESIGN.md
+
+# Agent configuration (local only; the public repo carries just the app)
+CLAUDE.md
+CONTEXT.md
+CONTEXT-MAP.md
+docs/agents/
+docs/adr/
