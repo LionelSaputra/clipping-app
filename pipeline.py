@@ -11,7 +11,6 @@ import subprocess
 import sys
 import threading
 import time
-import uuid
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -44,13 +43,15 @@ def _load_dotenv(path=BASE / ".env"):
 _load_dotenv()
 _ENV0 = dict(os.environ)  # .env + the real environment: what a setting cleared on the Pengaturan page falls back to
 
-JOBS_DIR = Path(os.environ.get("JOBS_DIR", BASE / "jobs"))
-SETTINGS_FILE = JOBS_DIR / "_settings.json"
-CONFIG_FILE = JOBS_DIR / "_config.json"  # server settings from the Pengaturan page (holds the API key: jobs/ is gitignored)
+import jobs  # noqa: E402 - after .env, so jobs.DIR sees a JOBS_DIR set there
+from jobs import Cancelled, check_cancel, save, step  # noqa: E402
+
+SETTINGS_FILE = jobs.DIR / "_settings.json"
+CONFIG_FILE = jobs.DIR / "_config.json"  # server settings from the Pengaturan page (holds the API key: jobs/ is gitignored)
 # each upload gets a new name: yt-dlp writes its cookie jar back to the file it read, so a run still open on the old
 # file must not overwrite a fresh upload
-COOKIES_DIR = JOBS_DIR / "_cookies"
-WATCH_FILE = JOBS_DIR / "_watch.json"
+COOKIES_DIR = jobs.DIR / "_cookies"
+WATCH_FILE = jobs.DIR / "_watch.json"
 COOKIES_FILE = os.environ.get("COOKIES_FILE")  # needed on VPS when YouTube blocks datacenter IPs
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")  # only for videos without YouTube captions
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
@@ -60,22 +61,11 @@ KEEP_DAYS = float(os.environ.get("KEEP_DAYS", 3))
 PREF_LANGS = ["id", "en"]
 OUT_W, OUT_H = 1080, 1920
 PAD_BEFORE, PAD_AFTER = 3.0, 4.0  # extra seconds downloaded around a clip so the cut can snap to a sentence
-IDLE = {"done", "error", "cancelled", "review"}  # statuses where no thread is working on the job
-UPLOAD_WAIT = "Menunggu job sebelumnya selesai, lalu upload ke Google Drive..."  # the UI reads "upload" in it
 # shortcut: Whisper loads the whole audio into RAM (~0.23 GB per hour, briefly twice that) and runs ~realtime on 2
 # cores, so longer caption-less videos are refused; raise it on a bigger server or transcribe in chunks.
 MAX_WHISPER_SEC = 2 * 3600
 
 _one_job_at_a_time = threading.Lock()  # 2-core VPS: never run two jobs in parallel
-_cancelled = set()
-
-
-class Cancelled(Exception):
-    pass
-
-
-def cancel(job_id):
-    _cancelled.add(job_id)
 
 
 # ---------- settings ----------
@@ -119,7 +109,7 @@ def load_settings():
 
 
 def save_settings(st):
-    JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    jobs.DIR.mkdir(parents=True, exist_ok=True)
     SETTINGS_FILE.write_text(st.model_dump_json(indent=1), encoding="utf-8")
 
 
@@ -147,7 +137,7 @@ def load_config():
 
 
 def save_config(cfg):
-    JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    jobs.DIR.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_FILE.with_suffix(".tmp")  # atomic: a reader never sees a half-written file (and drops the key)
     tmp.write_text(cfg.model_dump_json(indent=1), encoding="utf-8")
     with suppress(OSError):
@@ -194,52 +184,20 @@ def apply_config(cfg=None):
 apply_config()
 
 
-# ---------- job state ----------
-
-def save(job):
-    d = JOBS_DIR / job["id"]
-    d.mkdir(parents=True, exist_ok=True)
-    tmp = d / "job.json.tmp"
-    tmp.write_text(json.dumps(job, ensure_ascii=False, indent=1), encoding="utf-8")
-    for _ in range(20):
-        try:
-            return tmp.replace(d / "job.json")
-        except PermissionError:  # Windows: the API may be reading job.json at this exact moment
-            time.sleep(0.05)
-    tmp.replace(d / "job.json")
-
-
-def step(job, status, message=""):
-    if status not in IDLE and job["id"] in _cancelled:
-        raise Cancelled()
-    job["status"], job["message"] = status, message
-    save(job)
-
-
-def recover_interrupted_jobs():
-    """Jobs run in threads, so after a restart unfinished ones would look 'running' forever."""
-    for p in JOBS_DIR.glob("*/job.json"):
-        try:
-            job = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if job.get("status") not in IDLE:
-            job["error"] = "Server dimulai ulang sebelum job ini selesai. Silakan jalankan lagi."
-            step(job, "error", "Terhenti")
-
+# ---------- disk ----------
 
 def sweep_old_files():
     """Free disk: delete videos older than KEEP_DAYS but keep job.json, transcripts, thumbnails and captions.
 
     A clip whose Drive upload failed is kept until it is moved ("Pindahkan ke Google Drive"): it has no other copy."""
     cutoff = time.time() - KEEP_DAYS * 86400
-    for d in JOBS_DIR.iterdir():
+    for d in jobs.DIR.iterdir():
         if not d.is_dir():
             continue
         try:
-            failed = {c.get("file") for c in json.loads((d / "job.json").read_text(encoding="utf-8")).get("clips") or []
+            failed = {c.get("file") for c in jobs.load(d.name).get("clips") or []
                       if c.get("drive_error") or c.get("drive_pending")}
-        except (OSError, ValueError):
+        except (jobs.NotFound, OSError, ValueError):  # _cookies, or a corrupt job.json: nothing to protect
             failed = set()
         with suppress(OSError):  # job deleted mid-sweep
             for f in list(d.iterdir()):
@@ -316,7 +274,7 @@ def get_transcript(job, info, ydl):
         raise RuntimeError(f"Video ini tidak punya caption YouTube dan lebih dari {MAX_WHISPER_SEC // 3600} jam. "
                            "Transkripsi seluruh audio di CPU terlalu lama dan bisa menghabiskan RAM server.")
     step(job, "transcribing", "Video tidak punya caption YouTube; mentranskripsi seluruh audio (lambat)...")
-    d = JOBS_DIR / job["id"]
+    d = jobs.DIR / job["id"]
     with yt_dlp.YoutubeDL(ydl_opts(format="bestaudio", outtmpl=str(d / "audio.%(ext)s"))) as y:
         y.download([job["url"]])
     audio = next(d.glob("audio.*"))
@@ -324,8 +282,7 @@ def get_transcript(job, info, ydl):
                                                 condition_on_previous_text=False)  # stops repetition loops
     lines, words = [], []
     for s in segs:  # the transcription itself runs here (lazy generator), so this is where a cancel can land
-        if job["id"] in _cancelled:
-            raise Cancelled()
+        check_cancel(job["id"])
         lines.append((s.start, s.end, s.text.strip()))
         words += [(w.start, w.end, w.word.strip()) for w in s.words or [] if w.word.strip()]
     return lines, words, None  # audio.* stays for audio_levels; run_job's cleanup removes it otherwise
@@ -368,8 +325,7 @@ def chat_finish(proc, job_dir, timeout, job_id=None):
     """Wait for chat_start's download -> [(seconds, text)]. On timeout keep whatever part was downloaded."""
     deadline = time.time() + timeout
     while proc.poll() is None and time.time() < deadline:
-        if job_id in _cancelled:
-            raise Cancelled()  # analyze's finally kills the download
+        check_cancel(job_id)  # analyze's finally kills the download
         time.sleep(1)
     if proc.poll() is None:
         proc.kill()
@@ -666,11 +622,7 @@ def apply_verdicts(verdicts, n_candidates):
 def taste(limit=12):
     """Clips the user rated 👍/👎 in the app, newest first, so the AI learns what this channel owner wants."""
     rated = []
-    for f in JOBS_DIR.glob("*/job.json"):
-        try:
-            job = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+    for job in jobs.all():
         rated += [(job.get("created") or "", c) for c in job.get("clips") or [] if c.get("rating")]
     return [c for _, c in sorted(rated, key=lambda r: r[0], reverse=True)[:limit]]
 
@@ -1173,7 +1125,7 @@ def upload_to_drive(job, idx, clip, job_dir):
 # ---------- job phases ----------
 
 def analyze(job, st):
-    job_dir = JOBS_DIR / job["id"]
+    job_dir = jobs.DIR / job["id"]
     step(job, "captions", "Membaca info video dan caption...")
     with yt_dlp.YoutubeDL(ydl_opts(skip_download=True)) as ydl:
         info = ydl.extract_info(job["url"], download=False)
@@ -1208,7 +1160,7 @@ def analyze(job, st):
 
 def produce(job, st, picks):
     """Render each pick: picks are candidate dicts with 'index' and (possibly user-edited) start/end seconds."""
-    job_dir = JOBS_DIR / job["id"]
+    job_dir = jobs.DIR / job["id"]
     all_words = json.loads((job_dir / "transcript.json").read_text(encoding="utf-8"))["words"]
     use_drive = st.upload_drive and drive_state() == "ready"
     job.setdefault("clips", [])
@@ -1268,7 +1220,7 @@ def produce(job, st, picks):
 
 def move_to_drive(job):
     """Upload clips that only exist on this server (e.g. made before Drive was connected), then delete them here."""
-    job_dir = JOBS_DIR / job["id"]
+    job_dir = jobs.DIR / job["id"]
     todo = [c for c in job.get("clips") or [] if not c.get("drive_id") and (job_dir / c["file"]).is_file()]
     for k, c in enumerate(todo, 1):
         step(job, "uploading", f"Upload {k}/{len(todo)} ke Google Drive")
@@ -1307,24 +1259,17 @@ def friendly_error(e):
 
 def start_job(url, st, **extra):
     """Queue a new job (from the form or the channel watcher) and start its thread."""
-    job = {"id": uuid.uuid4().hex[:12], "url": url, "created": datetime.now().isoformat(timespec="seconds"),
-           "settings": st.model_dump(), "title": None, "status": "queued", "message": "", "clips": [], "error": None,
-           **extra}
-    save(job)
-    threading.Thread(target=run_job, args=(job,), daemon=True).start()
-    return job
+    return jobs.create(url, st.model_dump(), run_job, **extra)
 
 
 def run_job(job, picks=None, upload_only=False):
     """Background thread. upload_only: move existing clips to Drive. Otherwise without picks: analyze, then render
     the best candidates (or stop for review); with picks: render those."""
-    job_dir = JOBS_DIR / job["id"]
+    job_dir = jobs.DIR / job["id"]
     job["error"] = None  # a re-run of a failed job must not show the old failure once it succeeds
     try:
-        step(job, "queued", UPLOAD_WAIT if upload_only else "Menunggu job sebelumnya selesai...")
         while not _one_job_at_a_time.acquire(timeout=1):
-            if job["id"] in _cancelled:
-                raise Cancelled()
+            check_cancel(job["id"])
         job["run_started"] = time.time()  # epoch seconds: the UI shows elapsed time against the server's clock
         job.pop("render", None)
         try:
@@ -1361,7 +1306,6 @@ def run_job(job, picks=None, upload_only=False):
         job["error"] = f"{type(e).__name__}: {e}"
         step(job, "error", friendly_error(e) or "Gagal")
     finally:
-        _cancelled.discard(job["id"])
         prune_cookies()
         for f in [*job_dir.glob("seg_*"), *job_dir.glob("audio.*"), *job_dir.glob("chat.*")]:  # partial downloads
             f.unlink(missing_ok=True)
@@ -1418,7 +1362,7 @@ def watch_once(now=None):
                     del pending[vid]
             seen[ch] = seen[ch][:50]
         state.update(last_check=datetime.now().isoformat(timespec="seconds"), errors=errors)
-        JOBS_DIR.mkdir(parents=True, exist_ok=True)
+        jobs.DIR.mkdir(parents=True, exist_ok=True)
         WATCH_FILE.write_text(json.dumps(state, indent=1), encoding="utf-8")
     prune_cookies()
 

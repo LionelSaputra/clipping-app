@@ -158,6 +158,7 @@ python -m pytest -q
 
 ```
 app.py            FastAPI: halaman, API job, pengaturan, cookies, login
+jobs.py           Siklus job: simpan job.json, antre, batal, hapus (satu kunci untuk semua)
 pipeline.py       Analisis (caption, chat, audio, Claude), render ffmpeg, upload Drive, pantau channel
 static/           Halaman web (satu file) dan font Barlow Condensed
 tests/            Test pytest

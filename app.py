@@ -4,28 +4,35 @@ import json
 import os
 import re
 import secrets
-import shutil
 import threading
 import time
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import pipeline  # loads .env first
+import jobs
 
 APP_PASSWORD = os.environ.get("APP_PASSWORD")  # set on the VPS, or anyone can spend your API credits
 YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
 FILE_RE = re.compile(r"clip_\d+\.mp4|thumb_\d+\.jpg")
-_state = threading.Lock()  # read-check-write of job.json: two teammates clicking at once must not overwrite each other
 
 app = FastAPI()
-pipeline.JOBS_DIR.mkdir(parents=True, exist_ok=True)
-pipeline.recover_interrupted_jobs()
+jobs.DIR.mkdir(parents=True, exist_ok=True)
+jobs.recover()
 pipeline.sweep_old_files()
 threading.Thread(target=pipeline.watch_loop, daemon=True).start()
+
+
+def _refuse(code):
+    return lambda request, e: JSONResponse({"detail": str(e)}, status_code=code)
+
+
+for _exc, _code in ((jobs.NotFound, 404), (jobs.Busy, 409), (jobs.NotRunning, 409)):
+    app.add_exception_handler(_exc, _refuse(_code))
 
 
 @app.middleware("http")
@@ -205,132 +212,96 @@ def create_job(body: NewJob):
     return pipeline.start_job(f"https://www.youtube.com/watch?v={vid}", body.settings)
 
 
-def job_dir(job_id):
-    if not re.fullmatch(r"[0-9a-f]{12}", job_id) or not (pipeline.JOBS_DIR / job_id).is_dir():
-        raise HTTPException(404, "Job tidak ditemukan")
-    return pipeline.JOBS_DIR / job_id
-
-
-def read_job(d):
-    return json.loads((d / "job.json").read_text(encoding="utf-8"))
+def view(job):
+    return {"idle": job.get("status") in jobs.IDLE, "queued_for": job.get("queued_for")}
 
 
 @app.get("/api/jobs")
 def list_jobs():
     out = []
-    for p in pipeline.JOBS_DIR.glob("*/job.json"):
-        try:
-            j = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+    for j in jobs.all():
         clips = j.get("clips") or []
         out.append({"id": j["id"], "url": j.get("url"), "title": j.get("title"), "created": j.get("created") or "",
                     "status": j.get("status"), "message": j.get("message"), "clips": len(clips), "source": j.get("source"),
-                    "thumb": next((c["thumb"] for c in clips if c.get("thumb")), None)})
+                    "thumb": next((c["thumb"] for c in clips if c.get("thumb")), None)} | view(j))
     return sorted(out, key=lambda j: j["created"], reverse=True)
 
 
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str):
-    d = job_dir(job_id)
-    job = read_job(d)
+    job, d = jobs.load(job_id), jobs.folder(job_id)
     for c in job.get("clips") or []:
         c["local"] = (d / c["file"]).is_file()
-    return job | {"server_now": time.time()}  # elapsed time is measured on the server's clock, not the viewer's
+    return job | view(job) | {"server_now": time.time()}  # elapsed time is measured on the server's clock
 
 
 @app.post("/api/jobs/{job_id}/render")
 def render_picks(job_id: str, body: RenderRequest):
     """Render the candidates the user ticked (after review, or extra ones after a finished job)."""
-    d = job_dir(job_id)
-    with _state:
-        job = read_job(d)
+    picks = []
+
+    def prepare(job):
         cands = job.get("candidates") or []
-        if job.get("status") not in pipeline.IDLE or not cands:  # failed/cancelled renders can be retried too
+        if not cands:  # failed/cancelled renders can be retried too
             raise HTTPException(409, "Job ini tidak sedang menunggu pilihan clip")
-        picks = []
         for p in body.picks:
             if p.index >= len(cands) or not 5 <= p.end_seconds - p.start_seconds <= 300:
                 raise HTTPException(400, "Pilihan clip tidak valid (durasi harus 5-300 detik)")
             cands[p.index].update(p.model_dump(include={"title", "hook_text", "caption"}, exclude_none=True))  # kept for a retry
             picks.append(cands[p.index] | {"index": p.index, "start_seconds": p.start_seconds, "end_seconds": p.end_seconds})
-        pipeline._cancelled.discard(job_id)  # a cancel that arrived as the last run ended must not hit this one
-        pipeline.step(job, "queued", "Menunggu job sebelumnya selesai...")  # before the thread starts: blocks double clicks
-    threading.Thread(target=pipeline.run_job, args=(job, picks), daemon=True).start()
+    jobs.queue_run(job_id, "render", lambda job: pipeline.run_job(job, picks), prepare)
     return {"queued": len(picks)}
+
+
+def _clip(job, n):
+    clips = job.get("clips") or []
+    if not 0 <= n < len(clips):
+        raise HTTPException(404, "Clip tidak ditemukan")
+    return clips[n]
 
 
 @app.post("/api/jobs/{job_id}/clips/{n}/rate")
 def rate_clip(job_id: str, n: int, body: Rating):
     """👍/👎 on a clip; the AI reads these ratings when picking moments for the next jobs."""
-    d = job_dir(job_id)
-    with _state:
-        job = read_job(d)
-        clips = job.get("clips") or []
-        if not 0 <= n < len(clips):
-            raise HTTPException(404, "Clip tidak ditemukan")
-        if job.get("status") not in pipeline.IDLE:  # the running thread would overwrite job.json
-            raise HTTPException(409, "Tunggu job selesai dulu")
-        clips[n]["rating"] = body.rating
-        pipeline.save(job)
+    jobs.edit(job_id, lambda job: _clip(job, n).update(rating=body.rating))
     return {"rating": body.rating}
 
 
 @app.post("/api/jobs/{job_id}/clips/{n}/text")
 def edit_clip_text(job_id: str, n: int, body: ClipText):
     """Fix the title or post caption of a finished clip (the hook is burned into the video, so it stays)."""
-    d = job_dir(job_id)
-    with _state:
-        job = read_job(d)
-        clips = job.get("clips") or []
-        if not 0 <= n < len(clips):
-            raise HTTPException(404, "Clip tidak ditemukan")
-        if job.get("status") not in pipeline.IDLE:
-            raise HTTPException(409, "Tunggu job selesai dulu")
-        clips[n].update(body.model_dump())
-        pipeline.save(job)
-    # the caption .txt beside the clip on Drive; clips uploaded before drive_path existed can't be found there
-    return {"drive_txt": pipeline.update_drive_txt(job, clips[n], d) if clips[n].get("drive_path") else None}
+    def change(job):
+        _clip(job, n).update(body.model_dump())
+        return job, _clip(job, n)
+    job, clip = jobs.edit(job_id, change)
+    # the caption .txt beside the clip on Drive (slow, so outside the lock); clips uploaded before drive_path existed
+    # can't be found there
+    return {"drive_txt": pipeline.update_drive_txt(job, clip, jobs.folder(job_id)) if clip.get("drive_path") else None}
 
 
 @app.post("/api/jobs/{job_id}/upload")
 def upload_job(job_id: str):
     """Move a job's clips that are still on this server to Google Drive."""
-    d = job_dir(job_id)
+    d = jobs.folder(job_id)
     if pipeline.drive_state() != "ready":
         raise HTTPException(409, "Google Drive belum terhubung")
-    with _state:
-        job = read_job(d)
-        if job.get("status") not in pipeline.IDLE:
-            raise HTTPException(409, "Job ini masih berjalan")
+
+    def prepare(job):
         if not any(not c.get("drive_id") and (d / c["file"]).is_file() for c in job.get("clips") or []):
             raise HTTPException(409, "Tidak ada clip di server yang perlu dipindahkan")
-        pipeline._cancelled.discard(job_id)
-        pipeline.step(job, "queued", pipeline.UPLOAD_WAIT)
-    threading.Thread(target=pipeline.run_job, args=(job,), kwargs={"upload_only": True}, daemon=True).start()
+    jobs.queue_run(job_id, "upload", lambda job: pipeline.run_job(job, upload_only=True), prepare)
     return {"queued": True}
 
 
 @app.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str):
-    d = job_dir(job_id)
-    with _state:
-        if read_job(d).get("status") in pipeline.IDLE:
-            raise HTTPException(409, "Job ini tidak sedang berjalan")
-        pipeline.cancel(job_id)
+    jobs.cancel(job_id)
     return {"cancelling": job_id}
 
 
 @app.delete("/api/jobs/{job_id}")
 def delete_job(job_id: str):
-    d = job_dir(job_id)
-    with _state:
-        if read_job(d).get("status") not in pipeline.IDLE:
-            raise HTTPException(409, "Job ini masih berjalan. Batalkan dulu.")
-        try:
-            shutil.rmtree(d)
-        except OSError:  # Windows: a clip still open in a preview or download
-            raise HTTPException(409, "Ada file clip yang sedang dibuka (preview atau download). Tutup dulu, lalu hapus lagi.")
+    jobs.delete(job_id)
     return {"deleted": job_id}
 
 
@@ -338,7 +309,7 @@ def delete_job(job_id: str):
 def get_file(job_id: str, name: str):
     if not FILE_RE.fullmatch(name):
         raise HTTPException(404)
-    path = job_dir(job_id) / name
+    path = jobs.folder(job_id) / name
     if not path.is_file():
         raise HTTPException(404)
     if name.endswith(".jpg"):

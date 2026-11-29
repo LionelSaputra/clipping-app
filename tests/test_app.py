@@ -3,6 +3,7 @@ import os
 from fastapi.testclient import TestClient
 
 import app as app_module
+import jobs
 import pipeline
 
 client = TestClient(app_module.app, base_url="http://localhost")  # no APP_PASSWORD: localhost only
@@ -37,7 +38,7 @@ def test_job_lifecycle(monkeypatch):
     assert [j["id"] for j in client.get("/api/jobs").json()] == [job["id"]]
     assert client.get(f"/api/jobs/{job['id']}").json()["server_now"] > 0  # elapsed time uses the server's clock
     assert client.delete(f"/api/jobs/{job['id']}").status_code == 409  # still queued
-    pipeline.step(job, "done")
+    jobs.step(job, "done")
     assert client.delete(f"/api/jobs/{job['id']}").status_code == 200
     assert client.get(f"/api/jobs/{job['id']}").status_code == 404
 
@@ -52,9 +53,8 @@ def test_render_and_cancel_rules(monkeypatch):
     job = client.post("/api/jobs", json={"url": f"https://youtu.be/{VID}"}).json()
     assert client.post(f"/api/jobs/{job['id']}/render", json={"picks": [{"index": 0, "start_seconds": 1, "end_seconds": 40}]}).status_code == 409
     assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200  # queued job can be cancelled
-    pipeline._cancelled.discard(job["id"])
     job |= {"candidates": [{"title": "A", "score": 80, "start_seconds": 10, "end_seconds": 50}]}
-    pipeline.step(job, "review", "pick")
+    jobs.step(job, "review", "pick")
     assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 409  # nothing running
     bad = {"picks": [{"index": 3, "start_seconds": 1, "end_seconds": 40}]}
     assert client.post(f"/api/jobs/{job['id']}/render", json=bad).status_code == 400
@@ -62,16 +62,16 @@ def test_render_and_cancel_rules(monkeypatch):
     assert client.post(f"/api/jobs/{job['id']}/render", json=ok).json() == {"queued": 1}
     assert client.get(f"/api/jobs/{job['id']}").json()["status"] == "queued"
     assert client.post(f"/api/jobs/{job['id']}/render", json=ok).status_code == 409  # double click
-    pipeline.step(job, "error", "ffmpeg gagal")  # one clip failed mid-render: the rest can still be made
-    pipeline.cancel(job["id"])  # a stale cancel from the last run must not break the retry
+    jobs.cancel(job["id"])  # a stale cancel from a run that died before its last step must not break the retry
+    jobs.save(job | {"status": "error", "message": "ffmpeg gagal"})  # one clip failed: the rest can still be made
     assert client.post(f"/api/jobs/{job['id']}/render", json=ok).json() == {"queued": 1}
-    assert job["id"] not in pipeline._cancelled
+    assert [client.get(f"/api/jobs/{job['id']}").json()[k] for k in ("idle", "queued_for")] == [False, "render"]
 
 
 def test_upload_needs_drive(monkeypatch):
     monkeypatch.setattr(pipeline, "run_job", lambda job, picks=None, upload_only=False: None)
     job = client.post("/api/jobs", json={"url": f"https://youtu.be/{VID}"}).json()
-    pipeline.step(job, "done")
+    jobs.step(job, "done")
     monkeypatch.setattr(pipeline, "drive_state", lambda: "setup")
     assert client.post(f"/api/jobs/{job['id']}/upload").status_code == 409
     monkeypatch.setattr(pipeline, "drive_state", lambda: "ready")
@@ -82,10 +82,10 @@ def test_rate_clip(monkeypatch):
     monkeypatch.setattr(pipeline, "run_job", lambda job: None)
     job = client.post("/api/jobs", json={"url": f"https://youtu.be/{VID}"}).json()
     job["clips"] = [{"title": "A", "reason": "R", "file": "clip_1.mp4"}]
-    pipeline.step(job, "rendering")
+    jobs.step(job, "rendering")
     url = f"/api/jobs/{job['id']}/clips/0/rate"
     assert client.post(url, json={"rating": 1}).status_code == 409  # job still writing job.json
-    pipeline.step(job, "done")
+    jobs.step(job, "done")
     assert client.post(url, json={"rating": 2}).status_code == 422
     assert client.post(f"/api/jobs/{job['id']}/clips/5/rate", json={"rating": 1}).status_code == 404
     assert client.post(url, json={"rating": -1}).json() == {"rating": -1}
@@ -156,7 +156,7 @@ def test_edited_text_reaches_the_render_and_the_finished_clip(monkeypatch):
     seen = []
     job = client.post("/api/jobs", json={"url": f"https://youtu.be/{VID}"}).json()
     job |= {"candidates": [{"title": "A", "hook_text": "H", "caption": "C", "score": 80, "start_seconds": 10, "end_seconds": 50}]}
-    pipeline.step(job, "review")
+    jobs.step(job, "review")
     pick = {"index": 0, "start_seconds": 10, "end_seconds": 50, "title": "Judul tim", "hook_text": "Hook tim"}
     assert client.post(f"/api/jobs/{job['id']}/render", json={"picks": [pick]}).status_code == 200
     p = seen[-1][0]  # seen[0] is the first analysis run (no picks)
@@ -164,10 +164,10 @@ def test_edited_text_reaches_the_render_and_the_finished_clip(monkeypatch):
     saved = client.get(f"/api/jobs/{job['id']}").json()
     assert saved["candidates"][0]["title"] == "Judul tim"  # a failed render keeps the team's wording
     saved["clips"] = [{"title": "A", "post_text": "old", "file": "clip_1.mp4"}]
-    pipeline.save(saved)
+    jobs.save(saved)
     url = f"/api/jobs/{job['id']}/clips/0/text"
     assert client.post(url, json={"title": "B", "post_text": "baru"}).status_code == 409  # still queued
-    pipeline.step(saved, "done")
+    jobs.step(saved, "done")
     assert client.post(url, json={"title": "B", "post_text": "baru"}).json() == {"drive_txt": None}
     assert client.get(f"/api/jobs/{job['id']}").json()["clips"][0] | {} == {"title": "B", "post_text": "baru", "file": "clip_1.mp4", "local": False}
 

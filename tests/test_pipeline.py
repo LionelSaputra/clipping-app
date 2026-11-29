@@ -1,3 +1,4 @@
+import jobs
 from pipeline import ass_time, clean_clips, crop_path, crop_x_expr, make_ass, parse_json3, pick_track
 
 
@@ -157,22 +158,10 @@ def test_auto_picks_respects_min_score_and_order():
     assert [p["index"] for p in auto_picks(cands, Settings(min_score=60, max_clips=1))] == [0]
 
 
-def test_cancelled_job_stops_at_next_step(tmp_path, monkeypatch):
-    import pytest
-    import pipeline
-    monkeypatch.setattr(pipeline, "JOBS_DIR", tmp_path)
-    job = {"id": "abcabcabcabc"}
-    pipeline.cancel(job["id"])
-    with pytest.raises(pipeline.Cancelled):
-        pipeline.step(job, "downloading")
-    pipeline.step(job, "cancelled", "Dibatalkan")  # final statuses still save
-    pipeline._cancelled.discard(job["id"])
-
-
 def test_move_to_drive_uploads_only_local_clips(tmp_path, monkeypatch):
     import json
     import pipeline
-    monkeypatch.setattr(pipeline, "JOBS_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
     monkeypatch.setattr(pipeline, "upload_to_drive", lambda job, n, c, d: {"drive_url": f"https://x/{n}", "drive_id": f"id{n}"})
     d = tmp_path / "abcabcabcabc"
     d.mkdir()
@@ -290,8 +279,8 @@ def test_taste_returns_rated_clips_newest_first():
     import pipeline
     for jid, created, clips in [("a1", "2026-11-01", [{"title": "old", "rating": -1}, {"title": "unrated"}]),
                                 ("b2", "2026-11-20", [{"title": "new", "rating": 1}])]:
-        (pipeline.JOBS_DIR / jid).mkdir(parents=True, exist_ok=True)
-        (pipeline.JOBS_DIR / jid / "job.json").write_text(json.dumps({"created": created, "clips": clips}))
+        (jobs.DIR / jid).mkdir(parents=True, exist_ok=True)
+        (jobs.DIR / jid / "job.json").write_text(json.dumps({"created": created, "clips": clips}))
     assert [c["title"] for c in pipeline.taste() if c["title"] in ("new", "old", "unrated")] == ["new", "old"]
 
 
@@ -317,10 +306,10 @@ def test_render_teaser_and_pause_cuts_with_real_ffmpeg(tmp_path):
 def test_sweep_keeps_clips_that_failed_to_upload_to_drive(tmp_path, monkeypatch):
     import os
     import pipeline
-    monkeypatch.setattr(pipeline, "JOBS_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
     d = tmp_path / "abcabcabcabc"
     d.mkdir()
-    pipeline.save({"id": d.name, "clips": [{"file": "clip_1.mp4", "drive_error": "token expired"}, {"file": "clip_2.mp4"}]})
+    jobs.save({"id": d.name, "clips": [{"file": "clip_1.mp4", "drive_error": "token expired"}, {"file": "clip_2.mp4"}]})
     for name in ("clip_1.mp4", "clip_2.mp4", "subs_1.ass", "thumb_1.jpg"):
         (d / name).write_bytes(b"x")
         os.utime(d / name, (0, 0))  # 1970: far past KEEP_DAYS
@@ -408,7 +397,7 @@ def test_pick_clips_keeps_first_pass_when_editor_rejects_all(monkeypatch):
 
 def test_run_job_stops_for_review_when_editor_rejects_all(tmp_path, monkeypatch):
     import pipeline
-    monkeypatch.setattr(pipeline, "JOBS_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
 
     def analyze(job, st):
         job["candidates"], job["proposed"], job["editor_rejected"] = [{"score": 80}], 1, True
@@ -437,7 +426,7 @@ def _produce(tmp_path, monkeypatch, st, words=PRODUCE_WORDS):
     import pipeline
     if not shutil.which("ffmpeg"):
         pytest.skip("ffmpeg not installed")
-    monkeypatch.setattr(pipeline, "JOBS_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
     job = {"id": "abcdefabcdef", "url": "https://youtu.be/x", "video_id": "x", "channel": "Ch", "duration": 600,
            "created": "2026-11-28T10:00:00"}
     d = tmp_path / job["id"]
@@ -498,7 +487,7 @@ def test_failed_drive_retry_keeps_the_failure_flag(tmp_path, monkeypatch):
     import json
     import subprocess
     import pipeline
-    monkeypatch.setattr(pipeline, "JOBS_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
 
     def broken_upload(job, n, c, d):
         raise subprocess.CalledProcessError(1, ["rclone"], stderr="token expired")
@@ -522,18 +511,17 @@ def test_cancel_at_the_upload_step_keeps_the_rendered_clip(tmp_path, monkeypatch
 
     def render_then_cancel(*a, **kw):  # the user clicks Batalkan while ffmpeg runs
         out = real_render(*a, **kw)
-        pipeline.cancel("abcdefabcdef")
+        jobs.cancel("abcdefabcdef")
         return out
     monkeypatch.setattr(pipeline, "render", render_then_cancel)
     monkeypatch.setattr(pipeline, "drive_state", lambda: "ready")
     st = Settings(crop="center", sub_ai_fix=False, upload_drive=True, cut_silence=False, min_sec=20, max_sec=60)
-    try:
-        with pytest.raises(pipeline.Cancelled):
-            _produce(tmp_path, monkeypatch, st)
-    finally:
-        pipeline._cancelled.discard("abcdefabcdef")
+    with pytest.raises(jobs.Cancelled):
+        _produce(tmp_path, monkeypatch, st)
     d = tmp_path / "abcdefabcdef"
-    clips = json.loads((d / "job.json").read_text(encoding="utf-8"))["clips"]
+    job = json.loads((d / "job.json").read_text(encoding="utf-8"))
+    jobs.step(dict(job), "cancelled")  # what run_job does next: ends the cancel request
+    clips = job["clips"]
     assert [c["file"] for c in clips] == ["clip_1.mp4"] and (d / "clip_1.mp4").exists()  # still listed, still movable
 
 
@@ -541,7 +529,7 @@ def test_sweep_survives_a_file_in_use(tmp_path, monkeypatch):
     import os
     from pathlib import Path
     import pipeline
-    monkeypatch.setattr(pipeline, "JOBS_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
     d = tmp_path / "abcabcabcabc"
     d.mkdir()
     for name in ("clip_1.mp4", "clip_2.mp4"):
@@ -587,18 +575,20 @@ def test_upload_keeps_the_drive_copy_when_link_sharing_is_blocked(monkeypatch, t
     assert out["drive_url"] is None and out["drive_id"] is None and out["drive_path"].endswith("/01 T.mp4")
 
 
-def test_cancel_stops_the_chat_wait():
+def test_cancel_stops_the_chat_wait(tmp_path, monkeypatch):
     import pytest
+    import jobs
     import pipeline
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
 
     class Running:  # a chat download that would run for an hour
         def poll(self): return None
-    pipeline.cancel("abcabcabcabc")
-    try:
-        with pytest.raises(pipeline.Cancelled):
-            pipeline.chat_finish(Running(), None, 3600, "abcabcabcabc")
-    finally:
-        pipeline._cancelled.discard("abcabcabcabc")
+    job = {"id": "abcabcabcabc"}
+    jobs.step(job, "analyzing")
+    jobs.cancel(job["id"])
+    with pytest.raises(jobs.Cancelled):
+        pipeline.chat_finish(Running(), None, 3600, job["id"])
+    jobs.step(job, "cancelled")
 
 
 def test_friendly_errors_name_the_fix():
@@ -662,7 +652,7 @@ def test_ffmpeg_bytes_error_still_marks_the_job_failed(tmp_path, monkeypatch):
     import json
     import subprocess
     import pipeline
-    monkeypatch.setattr(pipeline, "JOBS_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
 
     def broken(job, st):  # load_audio's ffmpeg runs without text=True, so stderr is bytes
         raise subprocess.CalledProcessError(1, ["ffmpeg"], stderr=b"seg_1.mp4: Permission denied")
@@ -676,10 +666,10 @@ def test_ffmpeg_bytes_error_still_marks_the_job_failed(tmp_path, monkeypatch):
 def test_sweep_keeps_a_clip_whose_upload_never_finished(tmp_path, monkeypatch):
     import os
     import pipeline
-    monkeypatch.setattr(pipeline, "JOBS_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
     d = tmp_path / "abcabcabcabc"
     d.mkdir()
-    pipeline.save({"id": d.name, "clips": [{"file": "clip_1.mp4", "drive_pending": True}]})  # cancelled mid-upload
+    jobs.save({"id": d.name, "clips": [{"file": "clip_1.mp4", "drive_pending": True}]})  # cancelled mid-upload
     (d / "clip_1.mp4").write_bytes(b"x")
     os.utime(d / "clip_1.mp4", (0, 0))
     pipeline.sweep_old_files()
