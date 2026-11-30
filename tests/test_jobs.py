@@ -86,3 +86,23 @@ def test_load_refuses_ids_outside_the_jobs_folder():
     for bad in ("../app", "ABCDEFABCDEF", "abcabcabcabc"):
         with pytest.raises(jobs.NotFound):
             jobs.load(bad)
+
+
+def test_crashed_thread_and_full_disk_recover(tmp_path, monkeypatch):
+    import threading
+    done = threading.Event()
+
+    def crash(j):
+        try:
+            raise OSError("No space left on device")
+        finally:
+            done.set()
+
+    job = jobs.create("https://youtu.be/x", {}, crash)
+    assert done.wait(2)
+    threading.Event().wait(0.02)
+    jobs.delete(job["id"])  # dead thread must not block deletion
+    job2, _ = new_job()
+    jobs.step(job2, "rendering")
+    monkeypatch.setattr(jobs, "save", lambda j: (_ for _ in ()).throw(OSError("disk full")))
+    jobs.recover()  # must not raise at startup

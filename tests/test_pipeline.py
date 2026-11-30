@@ -18,8 +18,11 @@ def test_parse_json3_words_and_lines():
 
 
 def test_parse_json3_manual_captions_spread_words():
-    _, words = parse_json3({"events": [{"tStartMs": 0, "dDurationMs": 3000, "segs": [{"utf8": "satu dua tiga"}]}]})
-    assert [(w[0], w[2]) for w in words] == [(0.0, "satu"), (1.0, "dua"), (2.0, "tiga")]
+    _, words = parse_json3({"events": [
+        {"tStartMs": 0, "dDurationMs": 3000, "segs": [{"utf8": "satu dua tiga"}]},
+        {"tStartMs": 4000, "dDurationMs": 2000, "segs": [{"utf8": "empat "}, {"utf8": "lima"}]},
+    ]})
+    assert [(w[0], w[2]) for w in words] == [(0.0, "satu"), (1.0, "dua"), (2.0, "tiga"), (4.0, "empat"), (5.0, "lima")]
 
 
 def test_pick_track_prefers_word_timed_auto_captions():
@@ -39,8 +42,8 @@ def test_clean_clips_clamps_and_drops_overlaps():
 
 def test_parse_ts():
     from pipeline import parse_ts
-    assert parse_ts("0:19:16") == 1156 and parse_ts("19:16") == 1156 and parse_ts("1156.5") == 1156.5
-    assert parse_ts("jam 7") is None
+    assert parse_ts("0:19:16") == 1156 and parse_ts("[0:19:16]") == 1156 and parse_ts("19:16") == 1156
+    assert parse_ts("1156.5") == 1156.5 and parse_ts("jam 7") is None
 
 
 def test_crop_path_stays_in_bounds_and_ignores_jitter():
@@ -112,7 +115,8 @@ def test_upload_to_drive(monkeypatch, tmp_path):
 def test_ass_text_strips_emoji_and_tags():
     from pipeline import ass_text
     assert ass_text("Burhan Nikah, Akun Kita Bubar 😭") == "Burhan Nikah, Akun Kita Bubar"
-    assert ass_text(r"Gas ❤️ {\b1}") == "Gas  (/b1)"
+    assert ass_text(r"Gas ❤️ {\b1}") == "Gas (/b1)"
+    assert ass_text("GUE KALAH\nLAGI") == "GUE KALAH LAGI"
 
 
 def test_refine_bounds_snaps_to_sentences():
@@ -133,6 +137,8 @@ def test_chat_peaks_finds_laughing_bursts():
     peaks = chat_peaks(msgs, 600)
     assert len(peaks) == 1 and peaks[0][0] == 300 and "WKWKWK anjir" in peaks[0][1]  # only the burst, not the steady "halo"
     assert chat_peaks(msgs[:10], 600) == []  # too little chat
+    flat = sorted(parse_chat("\n".join(line % ("halo", s * 1000) for s in range(0, 600, 5))))
+    assert chat_peaks(flat, 3600) == []  # partial chat download must not make steady chat look like peaks
 
 
 def test_is_group_shot():
@@ -316,6 +322,13 @@ def test_sweep_keeps_clips_that_failed_to_upload_to_drive(tmp_path, monkeypatch)
     pipeline.sweep_old_files()
     # the failed upload has no other copy: kept; the clip made without Drive expires as documented
     assert sorted(p.name for p in d.iterdir()) == ["clip_1.mp4", "job.json", "thumb_1.jpg"]
+    d2 = tmp_path / "defdefdefdef"
+    d2.mkdir()
+    jobs.save({"id": d2.name, "status": "queued", "queued_for": "upload", "clips": [{"file": "clip_1.mp4"}]})
+    (d2 / "clip_1.mp4").write_bytes(b"x")
+    os.utime(d2 / "clip_1.mp4", (0, 0))
+    pipeline.sweep_old_files()
+    assert (d2 / "clip_1.mp4").exists()  # queued upload must not be swept
 
 
 def test_refine_bounds_lengthens_a_cut_by_at_most_snap_slack():
@@ -683,3 +696,107 @@ def test_a_deleted_cookie_file_that_yt_dlp_rewrote_is_pruned(tmp_path, monkeypat
     (tmp_path / "cookies-1.txt").write_text("jar written back by yt-dlp on close")
     pipeline.prune_cookies()
     assert not list(tmp_path.iterdir())
+
+
+def test_download_range_removes_stale_segment_first(tmp_path, monkeypatch):
+    import yt_dlp
+    import pipeline
+    stale = tmp_path / "seg_1.mp4"
+    stale.write_bytes(b"stale")
+    seen_exists = []
+
+    class FakeYDL:
+        def __init__(self, opts): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def download(self, urls):
+            seen_exists.append(stale.exists())
+            stale.write_bytes(b"fresh")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    out = pipeline.download_range("https://youtu.be/x", 0, 10, tmp_path / "seg_1")
+    assert seen_exists == [False] and out.read_bytes() == b"fresh"
+
+
+def test_portrait_video_never_uses_stack_layout():
+    from pipeline import pick_layout
+    portrait_cam = [[(150, 80 ** 2, 180)]] * 10
+    assert pick_layout(portrait_cam, 720, 1280, 720) != "stack"
+
+
+def test_watch_prunes_stale_pending_streams(tmp_path, monkeypatch):
+    import json
+    import pipeline
+    wf = tmp_path / "watch.json"
+    monkeypatch.setattr(pipeline, "WATCH_FILE", wf)
+    monkeypatch.setattr(pipeline, "load_config", lambda: pipeline.Config(watch_channels=["https://www.youtube.com/@ch"]))
+    streams = ["old1"]
+    monkeypatch.setattr(pipeline, "finished_streams", lambda ch: list(streams))
+    pipeline.watch_once(now=1000)
+    streams.insert(0, "gone_later")
+    pipeline.watch_once(now=2000)
+    assert "gone_later" in json.loads(wf.read_text())["pending"]["https://www.youtube.com/@ch"]
+    streams.remove("gone_later")
+    pipeline.watch_once(now=3000)
+    assert json.loads(wf.read_text())["pending"]["https://www.youtube.com/@ch"] == {}
+
+
+def test_audio_levels_measures_db_and_respects_cancel(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    import pytest
+    import pipeline
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
+    wav = tmp_path / "audio.wav"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", str(wav)], check=True)
+    db = pipeline.audio_levels("https://youtu.be/x", tmp_path)
+    assert len(db) == 3 and not wav.exists()
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", str(wav)], check=True)
+    job = {"id": "abcabcabcabc"}
+    jobs.step(job, "audio")
+    jobs.cancel(job["id"])
+    with pytest.raises(jobs.Cancelled):
+        pipeline.audio_levels("https://youtu.be/x", tmp_path, job["id"])
+    jobs.step(job, "cancelled")
+
+
+def test_render_all_crop_modes_and_silent_video(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    import pytest
+    import pipeline
+    from pipeline import Settings, render
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    seg = tmp_path / "seg.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=4",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-shortest", "-c:v", "libx264", "-c:a", "aac",
+                    str(seg)], check=True)
+    monkeypatch.setattr(pipeline, "scan_faces", lambda *a: ([[(100, 10000, 100)]] * 8, 0.5, 640, 360))
+    monkeypatch.setattr(pipeline, "facecam", lambda *a: (100, 100, 80))
+    for i, crop in enumerate(("fit", "face", "stack"), 1):
+        out, mode, _ = render(seg, i, [], tmp_path, Settings(crop=crop, title_overlay=False, subtitles=False), "T", 0.0, 3.0)
+        assert mode == crop and (tmp_path / out).exists()
+    silent = tmp_path / "silent.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=3",
+                    "-c:v", "libx264", str(silent)], check=True)
+    out, _, _ = render(silent, 4, [], tmp_path, Settings(crop="fit", title_overlay=False, subtitles=False), "T", 0.0, 2.5)
+    assert (tmp_path / out).exists()
+
+
+def test_run_job_cancels_while_waiting_for_lock(tmp_path, monkeypatch):
+    import json
+    import pipeline
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
+    (tmp_path / "abcabcabcabc").mkdir()
+    job = {"id": "abcabcabcabc", "url": "https://youtu.be/x", "settings": {}}
+    jobs.step(job, "queued")
+    jobs.cancel(job["id"])
+    assert pipeline._one_job_at_a_time.acquire(timeout=1)
+    try:
+        pipeline.run_job(job)
+    finally:
+        pipeline._one_job_at_a_time.release()
+    assert json.loads((tmp_path / job["id"] / "job.json").read_text())["status"] == "cancelled"

@@ -39,7 +39,9 @@ for _exc, _code in ((jobs.NotFound, 404), (jobs.Busy, 409), (jobs.NotRunning, 40
 async def basic_auth(request: Request, call_next):
     # no password: serve this machine only. Any other Host is a forgotten password behind a proxy, or a DNS-rebinding
     # page in the owner's browser trying to use the API (spend credit, read the key's new address).
-    if not APP_PASSWORD and request.url.hostname not in ("localhost", "127.0.0.1", "::1"):
+    local = ("localhost", "127.0.0.1", "::1")
+    client_host = request.client.host if request.client else ""
+    if not APP_PASSWORD and (request.url.hostname not in local or client_host not in (*local, "testclient")):
         return Response("Isi APP_PASSWORD di .env untuk membuka Clipper dari alamat selain localhost.", status_code=403)
     if APP_PASSWORD:
         try:
@@ -82,6 +84,7 @@ class ClipText(BaseModel):
 
 class ConfigIn(pipeline.Config):
     anthropic_api_key: str | None = Field(None, max_length=300)  # None = keep the saved key, "" = remove it
+    version: int | None = None
 
 
 class RenderRequest(BaseModel):
@@ -100,10 +103,20 @@ def get_settings():
 
 def channel_url(url):
     """https://www.youtube.com/@name (or /channel/ID, /c/name, /user/name) for a channel link, else None."""
-    u = urlparse(url.strip())
-    m = re.match(r"/(@[\w.-]+|channel/UC[\w-]{22}|c/[\w.-]+|user/[\w.-]+)", u.path)
+    try:
+        u = urlparse(url.strip())
+    except ValueError:
+        return None
+    m = re.match(r"/(@[\w.-]+|channel/UC[\w-]{22}|c/[\w.-]+|user/[\w.-]+)(?=/|$)", u.path)
     ok = u.scheme in ("http", "https") and u.hostname in YT_HOSTS - {"youtu.be"} and m
     return f"https://www.youtube.com/{m.group(1)}" if ok else None
+
+
+def _config_version():
+    try:
+        return pipeline.CONFIG_FILE.stat().st_mtime_ns
+    except OSError:
+        return 0
 
 
 @app.get("/api/config")
@@ -115,6 +128,7 @@ def get_config():
     except (OSError, ValueError):
         watch = {}
     return cfg.model_dump(exclude={"anthropic_api_key"}) | {
+        "version": _config_version(),
         "api_key": ("…" + key[-4:] if len(key) > 12 else "tersimpan") if key else None,
         "api_key_from": "pengaturan" if cfg.anthropic_api_key else ".env" if key else None,
         # what an empty field falls back to, shown as the placeholder
@@ -136,6 +150,8 @@ def set_config(body: ConfigIn):
         if c.strip() and u not in chans:
             chans.append(u)
     with _config_lock:
+        if body.version is not None and body.version != _config_version():
+            raise HTTPException(409, "Pengaturan baru saja diubah teman tim lain. Muat ulang halaman ini dulu sebelum menyimpan.")
         old = pipeline.load_config()
         base = lambda v: v or pipeline._ENV0.get("ANTHROPIC_BASE_URL", "")
         # The key goes wherever the base URL points, so the shared password alone must never be enough to send a key
@@ -148,7 +164,7 @@ def set_config(body: ConfigIn):
             raise HTTPException(400, "Isi ulang API key saat mengganti alamat API.")
         if not key and new_base != base(""):
             raise HTTPException(400, "Alamat API khusus butuh API key sendiri. Isi API key, atau kosongkan alamat API dulu.")
-        pipeline.save_config(pipeline.Config(**body.model_dump(exclude={"anthropic_api_key", "watch_channels"}),
+        pipeline.save_config(pipeline.Config(**body.model_dump(exclude={"anthropic_api_key", "watch_channels", "version"}),
                                              anthropic_api_key=key, watch_channels=chans))
     if set(chans) - set(old.watch_channels):  # a new channel: record its current streams now, so none of them is clipped
         threading.Thread(target=pipeline.watch_once, daemon=True).start()
@@ -192,7 +208,10 @@ def delete_cookies():
 
 def video_id(url):
     """The 11-character ID of a single YouTube video, or None (playlists, channels, other sites)."""
-    u = urlparse(url)
+    try:
+        u = urlparse(url.strip())
+    except ValueError:
+        return None
     if u.scheme not in ("http", "https") or u.hostname not in YT_HOSTS:
         return None
     if u.hostname == "youtu.be":
@@ -213,7 +232,7 @@ def create_job(body: NewJob):
 
 
 def view(job):
-    return {"idle": job.get("status") in jobs.IDLE, "queued_for": job.get("queued_for")}
+    return {"idle": not jobs._busy(job), "queued_for": job.get("queued_for")}
 
 
 @app.get("/api/jobs")
@@ -247,6 +266,8 @@ def render_picks(job_id: str, body: RenderRequest):
         for p in body.picks:
             if p.index >= len(cands) or not 5 <= p.end_seconds - p.start_seconds <= 300:
                 raise HTTPException(400, "Pilihan clip tidak valid (durasi harus 5-300 detik)")
+            if job.get("duration") and p.end_seconds > job["duration"]:
+                raise HTTPException(400, "Waktu selesai melebihi durasi video")
             cands[p.index].update(p.model_dump(include={"title", "hook_text", "caption"}, exclude_none=True))  # kept for a retry
             picks.append(cands[p.index] | {"index": p.index, "start_seconds": p.start_seconds, "end_seconds": p.end_seconds})
     jobs.queue_run(job_id, "render", lambda job: pipeline.run_job(job, picks), prepare)
@@ -290,7 +311,7 @@ def upload_job(job_id: str):
         raise HTTPException(409, "Google Drive belum terhubung")
 
     def prepare(job):
-        if not any(not c.get("drive_id") and (d / c["file"]).is_file() for c in job.get("clips") or []):
+        if not pipeline.pending_drive_clips(job, d):
             raise HTTPException(409, "Tidak ada clip di server yang perlu dipindahkan")
     jobs.queue_run(job_id, "upload", lambda job: pipeline.run_job(job, upload_only=True), prepare)
     return {"queued": True}

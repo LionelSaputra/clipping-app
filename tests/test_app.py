@@ -14,8 +14,11 @@ VID = "dQw4w9WgXcQ"
 
 def test_rejects_non_youtube_and_bad_scheme():
     for url in ("https://example.com/watch?v=1", "javascript://youtube.com/%0aalert(1)",
-                "https://www.youtube.com/playlist?list=PL123", "https://www.youtube.com/@channel", "https://youtu.be/x"):
+                "https://www.youtube.com/playlist?list=PL123", "https://www.youtube.com/@channel", "https://youtu.be/x",
+                "https://[youtube.com/watch?v=1"):
         assert client.post("/api/jobs", json={"url": url}).status_code == 400
+    assert app_module.channel_url("https://www.youtube.com/channel/UC" + "a" * 22 + "123") is None
+    assert app_module.channel_url("https://[youtube.com/@ch") is None
 
 
 def test_video_links_become_one_canonical_watch_url():
@@ -58,6 +61,8 @@ def test_render_and_cancel_rules(monkeypatch):
     assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 409  # nothing running
     bad = {"picks": [{"index": 3, "start_seconds": 1, "end_seconds": 40}]}
     assert client.post(f"/api/jobs/{job['id']}/render", json=bad).status_code == 400
+    jobs.save(job | {"duration": 100})
+    assert client.post(f"/api/jobs/{job['id']}/render", json={"picks": [{"index": 0, "start_seconds": 90, "end_seconds": 120}]}).status_code == 400
     ok = {"picks": [{"index": 0, "start_seconds": 12, "end_seconds": 48}]}
     assert client.post(f"/api/jobs/{job['id']}/render", json=ok).json() == {"queued": 1}
     assert client.get(f"/api/jobs/{job['id']}").json()["status"] == "queued"
@@ -76,6 +81,12 @@ def test_upload_needs_drive(monkeypatch):
     assert client.post(f"/api/jobs/{job['id']}/upload").status_code == 409
     monkeypatch.setattr(pipeline, "drive_state", lambda: "ready")
     assert client.post(f"/api/jobs/{job['id']}/upload").status_code == 409  # no local clips to move
+    d = jobs.folder(job["id"])
+    (d / "clip_1.mp4").write_bytes(b"x")
+    jobs.save(job | {"clips": [{"file": "clip_1.mp4", "drive_path": "gdrive:Clipper/x/01.mp4", "drive_id": None}]})
+    assert client.post(f"/api/jobs/{job['id']}/upload").status_code == 409  # already on Drive without share link
+    jobs.save(job | {"clips": [{"file": "clip_1.mp4"}]})
+    assert client.post(f"/api/jobs/{job['id']}/upload").json() == {"queued": True}
 
 
 def test_rate_clip(monkeypatch):
@@ -200,3 +211,23 @@ def test_a_blank_key_cannot_send_the_env_key_to_a_new_address(tmp_path, monkeypa
     assert client.post("/api/config", json={"anthropic_base_url": "https://attacker.example", "anthropic_api_key": "sk-own-99999999"}).status_code == 200
     r = client.post("/api/config", json={"anthropic_base_url": "https://attacker.example", "anthropic_api_key": ""})
     assert r.status_code == 400 and os.environ["ANTHROPIC_API_KEY"] == "sk-own-99999999"
+
+
+def test_config_rejects_stale_version(tmp_path, monkeypatch):
+    _isolate_config(tmp_path, monkeypatch)
+    v1 = client.get("/api/config").json()["version"]
+    assert client.post("/api/config", json={"keep_days": 5, "version": v1}).status_code == 200
+    assert client.post("/api/config", json={"keep_days": 7, "version": v1}).status_code == 409
+
+
+def test_remote_client_cannot_spoof_localhost_host_header(monkeypatch):
+    monkeypatch.setattr(app_module, "APP_PASSWORD", None)
+    assert TestClient(app_module.app, base_url="http://localhost", client=("192.168.1.50", 1234)).get("/api/jobs").status_code == 403
+
+
+def test_crashed_thread_job_reports_idle():
+    jobs._dead.add("abcdef123456")
+    try:
+        assert app_module.view({"id": "abcdef123456", "status": "rendering"})["idle"] is True
+    finally:
+        jobs._dead.discard("abcdef123456")

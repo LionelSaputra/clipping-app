@@ -52,12 +52,8 @@ CONFIG_FILE = jobs.DIR / "_config.json"  # server settings from the Pengaturan p
 # file must not overwrite a fresh upload
 COOKIES_DIR = jobs.DIR / "_cookies"
 WATCH_FILE = jobs.DIR / "_watch.json"
-COOKIES_FILE = os.environ.get("COOKIES_FILE")  # needed on VPS when YouTube blocks datacenter IPs
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")  # only for videos without YouTube captions
-CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
-DRIVE_REMOTE = os.environ.get("DRIVE_REMOTE", "").rstrip("/")  # rclone path, e.g. "gdrive:Clipper"
 RCLONE = os.environ.get("RCLONE", "rclone")  # full path when rclone is not on this process's PATH
-KEEP_DAYS = float(os.environ.get("KEEP_DAYS", 3))
 PREF_LANGS = ["id", "en"]
 OUT_W, OUT_H = 1080, 1920
 PAD_BEFORE, PAD_AFTER = 3.0, 4.0  # extra seconds downloaded around a clip so the cut can snap to a sentence
@@ -143,6 +139,7 @@ def save_config(cfg):
     with suppress(OSError):
         os.chmod(tmp, 0o600)  # the API key: owner-only on the VPS
     tmp.replace(CONFIG_FILE)
+    prune_cookies()
     apply_config(cfg)
 
 
@@ -195,7 +192,10 @@ def sweep_old_files():
         if not d.is_dir():
             continue
         try:
-            failed = {c.get("file") for c in jobs.load(d.name).get("clips") or []
+            j = jobs.load(d.name)
+            if j.get("status") and j.get("status") not in jobs.IDLE:
+                continue
+            failed = {c.get("file") for c in j.get("clips") or []
                       if c.get("drive_error") or c.get("drive_pending")}
         except (jobs.NotFound, OSError, ValueError):  # _cookies, or a corrupt job.json: nothing to protect
             failed = set()
@@ -243,8 +243,8 @@ def parse_json3(data):
             continue
         t0, dur = ev["tStartMs"] / 1000, ev.get("dDurationMs", 0) / 1000
         lines.append((t0, t0 + dur, " ".join("".join(s["utf8"] for s in segs).split())))
-        if len(segs) == 1 and "tOffsetMs" not in segs[0]:  # manual captions: one segment per line
-            toks = segs[0]["utf8"].split()
+        if all("tOffsetMs" not in s for s in segs):  # manual captions: no per-word timing
+            toks = "".join(s["utf8"] for s in segs).split()
             each = dur / max(1, len(toks))
             words += [(t0 + k * each, t0 + (k + 1) * each, w) for k, w in enumerate(toks)]
         else:
@@ -332,15 +332,16 @@ def chat_finish(proc, job_dir, timeout, job_id=None):
         proc.wait()
     msgs = []
     for f in job_dir.glob("chat.live_chat.json*"):
-        msgs += parse_chat(f.read_text(encoding="utf-8", errors="ignore"))
+        with f.open(encoding="utf-8", errors="ignore") as fh:
+            msgs += parse_chat(fh)
         f.unlink()
     return sorted(msgs)
 
 
-def parse_chat(text):
+def parse_chat(lines):
     """yt-dlp live_chat JSON lines -> [(seconds, message)]."""
     out = []
-    for line in text.splitlines():
+    for line in (lines.splitlines() if isinstance(lines, str) else lines):
         try:
             action = json.loads(line)["replayChatItemAction"]
             sec = int(action["videoOffsetTimeMsec"]) / 1000
@@ -363,7 +364,7 @@ def chat_peaks(msgs, duration, window=30, top=15):
     buckets = {}
     for sec, msg in msgs:
         buckets.setdefault(int(sec // window), []).append(msg)
-    n_windows = max(1, int((duration or msgs[-1][0]) // window) + 1)
+    n_windows = max(1, int(msgs[-1][0] // window) + 1)
     laughs = {b: sum(1 for t in texts if LAUGH_RE.search(t)) for b, texts in buckets.items()}
     avg_msgs, avg_laughs = len(msgs) / n_windows, max(1.0, sum(laughs.values()) / n_windows)
     hype = {b: len(texts) / avg_msgs + laughs[b] / avg_laughs for b, texts in buckets.items()}
@@ -383,19 +384,27 @@ def chat_peaks(msgs, duration, window=30, top=15):
 SR_LEVELS = 4000  # Hz; plenty for a loudness curve
 
 
-def audio_levels(url, job_dir):
+def audio_levels(url, job_dir, job_id=None):
     """Loudness in dB for every second of the stream, from its audio track only (~60 MB per hour of stream)."""
     if not (audio := next(job_dir.glob("audio.*"), None)):  # Whisper's fallback may have downloaded it already
-        with yt_dlp.YoutubeDL(ydl_opts(format="bestaudio[ext=m4a]/bestaudio", outtmpl=str(job_dir / "audio.%(ext)s"))) as y:
+        hooks = [lambda _: check_cancel(job_id)] if job_id else []
+        with yt_dlp.YoutubeDL(ydl_opts(format="bestaudio[ext=m4a]/bestaudio",
+                                       outtmpl=str(job_dir / "audio.%(ext)s"), progress_hooks=hooks)) as y:
             y.download([url])
         audio = next(job_dir.glob("audio.*"))
     p = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-i", str(audio), "-f", "s16le", "-ac", "1",
                           "-ar", str(SR_LEVELS), "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     db = []
-    while chunk := p.stdout.read(60 * SR_LEVELS * 2):  # a minute at a time: a 6-hour stream stays small in RAM
-        x = np.frombuffer(chunk[: len(chunk) // (2 * SR_LEVELS) * 2 * SR_LEVELS], np.int16).astype(np.float32)
-        db += (10 * np.log10((x.reshape(-1, SR_LEVELS) ** 2).mean(axis=1) + 1e-9)).round(1).tolist()
-    p.wait()
+    try:
+        while chunk := p.stdout.read(60 * SR_LEVELS * 2):  # a minute at a time: a 6-hour stream stays small in RAM
+            if job_id:
+                check_cancel(job_id)
+            x = np.frombuffer(chunk[: len(chunk) // (2 * SR_LEVELS) * 2 * SR_LEVELS], np.int16).astype(np.float32)
+            db += (10 * np.log10((x.reshape(-1, SR_LEVELS) ** 2).mean(axis=1) + 1e-9)).round(1).tolist()
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.wait()
     audio.unlink()
     return db
 
@@ -630,7 +639,7 @@ def taste(limit=12):
 def parse_ts(s):
     """'1:02:03' / '2:03' / '123.5' -> seconds, or None if unreadable."""
     try:
-        return float(sum(float(p) * 60 ** i for i, p in enumerate(reversed(str(s).strip().split(":")))))
+        return float(sum(float(p) * 60 ** i for i, p in enumerate(reversed(str(s).strip(" []").split(":")))))
     except ValueError:
         return None
 
@@ -796,8 +805,8 @@ EMAIL_RE = re.compile(r"\S+@\S+\.\w+")
 
 def ass_text(t):
     t = EMAIL_RE.sub("***", t)  # streamers read out viewers' emails; keep them out of public clips
-    t = EMOJI_RE.sub("", t).strip()  # burned-in fonts have no colour emoji; they render as broken boxes
-    return t.replace("\\", "/").replace("{", "(").replace("}", ")")  # braces/backslash would start ASS override tags
+    t = EMOJI_RE.sub("", t)  # burned-in fonts have no colour emoji; they render as broken boxes
+    return " ".join(t.split()).replace("\\", "/").replace("{", "(").replace("}", ")")  # newlines/braces break ASS lines/tags
 
 
 def bgr(hex_color):
@@ -855,6 +864,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # ---------- framing ----------
 
 def download_range(url, start, end, out_stem):
+    for p in out_stem.parent.glob(out_stem.name + ".*"):  # a hard crash can leave a stale seg_* that yt-dlp would skip
+        p.unlink(missing_ok=True)
     opts = ydl_opts(
         format="bv*+ba/b",
         # HLS first: small segments, so ffmpeg fetches only the clip. Plain https streams are throttled to
@@ -954,8 +965,8 @@ def crop_path(xs, interval, W, crop_w, dead_zone=0.12, window=5):
         left = min(max(median(filled[max(0, i - window // 2): i + window // 2 + 1]) - crop_w / 2, 0), W - crop_w)
         if cur is None or abs(left - cur) > dead_zone * W:
             cur = left
-            out.append((round(i * interval, 2), int(cur) // 2 * 2))
-    return out or [(0, int((W - crop_w) / 2) // 2 * 2)]
+            out.append((round(i * interval, 2), even(cur)))
+    return out or [(0, even((W - crop_w) / 2))]
 
 
 def crop_x_expr(path):
@@ -976,7 +987,7 @@ CAM_TOP, CAM_H = 230, 560
 
 def pick_layout(samples, W, H, crop_w):
     """'auto' crop: gaming facecam -> stack; group, no face or only small faces -> fit; one big face -> follow it."""
-    if facecam(samples, W, H):
+    if W > H and facecam(samples, W, H):
         return "stack"
     if is_group_shot(samples, crop_w):
         return "fit"
@@ -990,7 +1001,13 @@ def even(v):
     return int(v) // 2 * 2
 
 
-def render(seg, idx, words, job_dir, st, title, cut_s, cut_e, teaser=None, keep=None):
+def has_audio(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                        "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    return bool(r.stdout.strip())
+
+
+def render(seg, idx, words, job_dir, st, title, cut_s, cut_e, teaser=None, keep=None, audio=None):
     """Cut [cut_s, cut_e] of the segment to a 1080x1920 clip. Returns (file name, crop mode used, duration).
 
     words: clip-relative. teaser: clip-relative (a, b) played first as a cold open. keep: clip-relative pieces left after
@@ -999,15 +1016,16 @@ def render(seg, idx, words, job_dir, st, title, cut_s, cut_e, teaser=None, keep=
     pieces = ([teaser] if teaser else []) + keep
     total = round(sum(b - a for a, b in pieces), 2)
     mode, W, H = st.crop, *video_size(seg)
-    crop_w = min(W, round(H * 9 / 16) // 2 * 2)
+    crop_w = min(W, even(round(H * 9 / 16)))
     xs, interval, cam = [], 1, None
     if mode in ("auto", "face", "stack"):
         samples, interval, W, H = scan_faces(seg, cut_s, cut_e)
         mode = pick_layout(samples, W, H, crop_w) if mode == "auto" else mode
-        cam = facecam(samples, W, H) if mode == "stack" else None
+        cam = facecam(samples, W, H) if mode == "stack" and W > H else None
         mode = "fit" if mode == "stack" and not cam else mode  # asked for gaming layout but no facecam found
         xs = [max(f, key=lambda p: p[1])[0] if f else None for f in samples]
     ass_layout = {"title_y": 200}
+    bg = f"scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale={OUT_W}:{OUT_H}[bg];"
     if mode == "stack":  # facecam big on top, the whole game frame below it, blurred copy behind
         cx, cy, size = cam
         aspect = OUT_W / CAM_H
@@ -1015,16 +1033,14 @@ def render(seg, idx, words, job_dir, st, title, cut_s, cut_e, teaser=None, keep=
         bh = bw / aspect
         bx, by = min(max(cx - bw / 2, 0), W - bw), min(max(cy - bh * 0.45, 0), H - bh)
         gh = even(OUT_W * H / W)
-        chain = (f"split=3[a][b][c];[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,"
-                 f"scale={OUT_W}:{OUT_H}[bg];"
+        chain = (f"split=3[a][b][c];[a]{bg}"
                  f"[b]crop={even(bw)}:{even(bh)}:{even(bx)}:{even(by)},scale={OUT_W}:{CAM_H}[cam];"
                  f"[c]scale={OUT_W}:{gh}[game];"
                  f"[bg][cam]overlay=0:{CAM_TOP}[top];[top][game]overlay=0:{CAM_TOP + CAM_H}")
         # title in the band above the facecam; subtitles just under the game, never over the face or the action
         ass_layout = {"title_y": 40, "sub_pos": (2, max(120, OUT_H - (CAM_TOP + CAM_H + gh) - 150))}
     elif mode == "fit":  # whole frame centred on a blurred, zoomed copy (group shots, gameplay without facecam)
-        chain = (f"split[a][b];[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,"
-                 f"scale={OUT_W}:{OUT_H}[bg];"
+        chain = (f"split[a][b];[a]{bg}"
                  f"[b]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease:force_divisible_by=2[fg];"
                  f"[bg][fg]overlay=(W-w)/2:(H-h)/2")
     else:
@@ -1036,27 +1052,36 @@ def render(seg, idx, words, job_dir, st, title, cut_s, cut_e, teaser=None, keep=
                  f"scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease,"
                  f"pad={OUT_W}:{OUT_H}:(ow-iw)/2:(oh-ih)/2")
     # Edit first (pause cuts, teaser in front), then lay out: one layout chain, and crop times follow the edit.
+    audio = has_audio(seg) if audio is None else audio
     inputs, pre, v, a = ["-ss", str(cut_s), "-to", str(cut_e), "-i", seg.name], [], "[0:v]", "[0:a]"
     if len(keep) > 1:
         sel = "+".join(f"between(t,{x0},{x1})" for x0, x1 in keep)
-        pre += [f"[0:v]select='{sel}',setpts=N/FRAME_RATE/TB[mv]", f"[0:a]aselect='{sel}',asetpts=N/SR/TB[ma]"]
-        v, a = "[mv]", "[ma]"
+        pre.append(f"[0:v]select='{sel}',setpts=N/FRAME_RATE/TB[mv]")
+        v = "[mv]"
+        if audio:
+            pre.append(f"[0:a]aselect='{sel}',asetpts=N/SR/TB[ma]")
+            a = "[ma]"
     if teaser:  # its own input: buffering frames from later in the same input would cost GBs of RAM
         ta, tb = teaser
         inputs += ["-ss", str(cut_s + ta), "-to", str(cut_s + tb), "-i", seg.name]
-        pre += [f"[1:a]afade=t=out:st={max(0, tb - ta - 0.08):.2f}:d=0.08[ta]",
-                f"[1:v][ta]{v}{a}concat=n=2:v=1:a=1[cv][ca]"]
-        v, a = "[cv]", "[ca]"
+        if audio:
+            pre += [f"[1:a]afade=t=out:st={max(0, tb - ta - 0.08):.2f}:d=0.08[ta]",
+                    f"[1:v][ta]{v}{a}concat=n=2:v=1:a=1[cv][ca]"]
+            a = "[ca]"
+        else:
+            pre.append(f"[1:v]{v}concat=n=2:v=1:a=0[cv]")
+        v = "[cv]"
         chain += f",drawbox=x=0:y=0:w=iw:h=ih:color=white@0.6:t=fill:enable='between(t,{tb - ta:.2f},{tb - ta + 0.1:.2f})'"
     show_title = title if st.title_overlay else None
     if words or show_title:
         (job_dir / f"subs_{idx}.ass").write_text(make_ass(remap(words, pieces), st, show_title, total, **ass_layout),
                                                  encoding="utf-8")
         chain += f",subtitles=subs_{idx}.ass"  # relative path: avoids Windows drive-letter escaping in filters
-    graph = ";".join(pre + [f"{v}{chain}[v]", f"{a}loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]"])
+    filters = pre + [f"{v}{chain}[v]"] + ([f"{a}loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]"] if audio else [])
+    maps = ["-map", "[v]", "-map", "[aout]", "-c:a", "aac", "-b:a", "128k"] if audio else ["-map", "[v]"]
     out = f"clip_{idx}.mp4"
-    ffmpeg(*inputs, "-filter_complex", graph, "-map", "[v]", "-map", "[aout]", "-c:v", "libx264", "-preset", "veryfast",
-           "-crf", "23", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out, cwd=job_dir)
+    ffmpeg(*inputs, "-filter_complex", ";".join(filters), *maps, "-c:v", "libx264", "-preset", "veryfast",
+           "-crf", "23", "-movflags", "+faststart", out, cwd=job_dir)
     ffmpeg("-ss", "1", "-i", out, "-frames:v", "1", "-vf", "scale=360:-2", f"thumb_{idx}.jpg", cwd=job_dir)
     return out, mode, total
 
@@ -1113,7 +1138,8 @@ def upload_to_drive(job, idx, clip, job_dir):
     folder = f"{DRIVE_REMOTE}/{job.get('created', '')[:10]} {safe_name(job.get('title'))} [{job['id'][:6]}]"
     base = f"{folder}/{idx:02d} {safe_name(clip['title'])}"
     rclone("copyto", str(job_dir / clip["file"]), base + ".mp4")
-    rclone("copyto", str(caption_txt(job, idx, clip, job_dir)), base + ".txt")
+    with suppress(OSError, subprocess.SubprocessError):  # the video is already on Drive; a failed .txt can be retried on edit
+        rclone("copyto", str(caption_txt(job, idx, clip, job_dir)), base + ".txt")
     try:
         url = rclone("link", base + ".mp4")
     except subprocess.SubprocessError:  # e.g. a Workspace Drive that blocks link sharing: the copy is still there
@@ -1143,7 +1169,7 @@ def analyze(job, st):
     try:
         if st.use_audio:  # runs while the chat downloads in the background
             step(job, "audio", "Menganalisis audio untuk mencari teriakan dan momen heboh...")
-            db = audio_levels(job["url"], job_dir)
+            db = audio_levels(job["url"], job_dir, job["id"])
         if chat_proc:
             step(job, "chat", "Mengunduh live chat untuk melihat momen yang paling ramai...")
             msgs = chat_finish(chat_proc, job_dir, chat_timeout(job["duration"]), job["id"])
@@ -1183,7 +1209,8 @@ def produce(job, st, picks):
         budget = max(st.max_sec, e - s) + SNAP_SLACK
         cut_s, cut_e = refine_bounds(words, s - seg_s, e - seg_s, seg_e - seg_s)
         clip_words = [(ws - cut_s, we - cut_s, t) for ws, we, t in words if cut_s - 0.05 <= ws < cut_e]
-        keep = dead_air(words, load_audio(seg), 16000, cut_s, cut_e) if st.cut_silence else None
+        seg_audio = has_audio(seg)
+        keep = dead_air(words, load_audio(seg), 16000, cut_s, cut_e) if st.cut_silence and seg_audio else None
         teaser = None
         if st.teaser and c.get("teaser_start_seconds") is not None:
             t = snap_teaser(words, c["teaser_start_seconds"] - seg_s, c["teaser_end_seconds"] - seg_s, cut_s, cut_e)
@@ -1192,7 +1219,7 @@ def produce(job, st, picks):
                 teaser = (round(t[0] - cut_s, 2), round(t[1] - cut_s, 2))
         step(job, "rendering", f"{tag}: crop + render video")
         file, crop, length = render(seg, i, clip_words if st.subtitles else [], job_dir, st,
-                                    c.get("hook_text") or c["title"], cut_s, cut_e, teaser, keep)
+                                    c.get("hook_text") or c["title"], cut_s, cut_e, teaser, keep, audio=seg_audio)
         seg.unlink()
         meta = {key: c[key] for key in ("score", "reason", "title", "caption", "hashtags")} | {
             "hook_text": c.get("hook_text") or c["title"], "candidate": c.get("index"),
@@ -1218,10 +1245,15 @@ def produce(job, st, picks):
         save(job)
 
 
+def pending_drive_clips(job, job_dir):
+    return [c for c in job.get("clips") or []
+            if not c.get("drive_path") and not c.get("drive_id") and (job_dir / c["file"]).is_file()]
+
+
 def move_to_drive(job):
     """Upload clips that only exist on this server (e.g. made before Drive was connected), then delete them here."""
     job_dir = jobs.DIR / job["id"]
-    todo = [c for c in job.get("clips") or [] if not c.get("drive_id") and (job_dir / c["file"]).is_file()]
+    todo = pending_drive_clips(job, job_dir)
     for k, c in enumerate(todo, 1):
         step(job, "uploading", f"Upload {k}/{len(todo)} ke Google Drive")
         n = int(re.search(r"\d+", c["file"]).group())
@@ -1352,6 +1384,9 @@ def watch_once(now=None):
             if ch not in seen:
                 seen[ch] = ids
                 continue
+            for old_vid in list(pending):
+                if old_vid not in ids:
+                    del pending[old_vid]
             for vid in ids:
                 if vid in seen[ch]:
                     continue
@@ -1363,7 +1398,9 @@ def watch_once(now=None):
             seen[ch] = seen[ch][:50]
         state.update(last_check=datetime.now().isoformat(timespec="seconds"), errors=errors)
         jobs.DIR.mkdir(parents=True, exist_ok=True)
-        WATCH_FILE.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        tmp = WATCH_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        tmp.replace(WATCH_FILE)
     prune_cookies()
 
 

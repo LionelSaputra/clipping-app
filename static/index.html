@@ -445,7 +445,8 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt = s => new Date(s * 1000).toISOString().substr(11, 8);
-const parseTime = s => String(s).trim().split(":").reduce((acc, p) => acc * 60 + Number(p), 0);
+const parseTime = s => /^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(String(s).trim())
+  ? String(s).trim().split(":").reduce((acc, p) => acc * 60 + Number(p), 0) : NaN;
 const fmtDate = s => s ? new Date(s).toLocaleString("id-ID", {dateStyle: "medium", timeStyle: "short"}) : "";
 const LABEL = {queued: "Antre", captions: "Membaca caption", transcribing: "Transkripsi", chat: "Membaca live chat",
   audio: "Menganalisis audio",
@@ -467,7 +468,7 @@ function rarity(score, job) {
 }
 const form = $("#f");
 const flash = {};  // one-shot card notes that must survive the card's redraw
-let timer, currentId = null, cards = [], reviewKey = "", statusKey = "", driveReady = false;
+let timer, currentId = null, cards = [], reviewKey = "", statusKey = "", histKey = "", driveReady = false, cfgVersion = null;
 
 function fill(s) {
   for (const el of form.elements)
@@ -500,9 +501,9 @@ if (navigator.clipboard?.readText) {
 }
 form.elements.sub_size.oninput = e => $("#size-out").textContent = e.target.value;
 
-async function loadSettings() {
+async function loadSettings(fillForm = false) {
   const s = await (await fetch("/api/settings")).json();
-  fill(s);
+  if (fillForm) fill(s);
   driveReady = s.drive === "ready";
   $("#drive-row").hidden = $("#drive-head").hidden = !driveReady;
   $("#storage").textContent = s.drive === "ready"
@@ -557,6 +558,7 @@ document.querySelectorAll("input[name=theme]").forEach(r => {
 const cfgForm = $("#cfg");
 const CFG_FIELDS = {anthropic_base_url: "API resmi Anthropic", claude_model: "claude-opus-5-5", drive_remote: "tidak memakai Google Drive", keep_days: "3"};
 function fillConfig(c) {
+  cfgVersion = c.version ?? null;
   const f = cfgForm.elements;
   for (const [k, dflt] of Object.entries(CFG_FIELDS)) {
     f[k].value = c[k] ?? "";
@@ -598,6 +600,7 @@ function cfgBody() {  // the API key is sent only when typed: empty means "keep 
     drive_remote: f.drive_remote.value.trim(), keep_days: f.keep_days.value ? +f.keep_days.value : null,
     watch_minutes: +f.watch_minutes.value || 30, watch_channels: f.watch_channels.value.split("\n").map(s => s.trim()).filter(Boolean)};
   if (f.anthropic_api_key.value.trim()) body.anthropic_api_key = f.anthropic_api_key.value.trim();
+  if (cfgVersion !== null) body.version = cfgVersion;
   return body;
 }
 cfgForm.onsubmit = async e => {
@@ -614,10 +617,7 @@ $("#cookie-file").onchange = async e => {
   if (!file) return;
   const acts = $("#cookie-del").parentElement;
   try {
-    const r = await send("/api/cookies", {method: "PUT", body: file});
-    const data = await r.json().catch(() => ({detail: `Server error (HTTP ${r.status})`}));
-    if (!r.ok) throw new Error(errorText(data.detail));
-    fillConfig(data);
+    fillConfig(await api("/api/cookies", {method: "PUT", body: file}));
     say(acts, "cookies.txt tersimpan dan langsung dipakai.", false);
   } catch (err) { say(acts, err.message); }
 };
@@ -625,10 +625,7 @@ $("#cookie-del").onclick = async () => {
   if (!confirm("Hapus cookies.txt yang diupload?")) return;
   const acts = $("#cookie-del").parentElement;
   try {
-    const r = await send("/api/cookies", {method: "DELETE"});
-    const data = await r.json().catch(() => ({detail: `Server error (HTTP ${r.status})`}));
-    if (!r.ok) throw new Error(errorText(data.detail));
-    fillConfig(data);
+    fillConfig(await api("/api/cookies", {method: "DELETE"}));
     say(acts, "cookies.txt dihapus.", false);
   } catch (err) { say(acts, err.message); }
 };
@@ -655,12 +652,13 @@ async function send(url, init) {  // fetch, with a message the team can act on w
   try { return await fetch(url, init); }
   catch { throw new Error("Server tidak bisa dihubungi. Cek koneksi internet atau apakah Clipper masih berjalan, lalu coba lagi."); }
 }
-async function post(url, body) {
-  const r = await send(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+async function api(url, init) {
+  const r = await send(url, init);
   const data = await r.json().catch(() => ({detail: `Server error (HTTP ${r.status})`}));  // e.g. a proxy's 502 page
   if (!r.ok) throw new Error(errorText(data.detail));
   return data;
 }
+const post = (url, body) => api(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
 
 form.onsubmit = async e => {
   e.preventDefault();
@@ -744,7 +742,7 @@ function clipCard(job, c, n) {
       save.disabled = true;
       try {
         const r = await post(`/api/jobs/${id}/clips/${n}/text`, {title: title.value.trim(), post_text: text.value.trim()});
-        flash[`${id}/${n}`] = c.drive_id && r.drive_txt !== true
+        flash[`${id}/${n}`] = (c.drive_id || c.drive_path) && r.drive_txt !== true
           ? "Tersimpan di Clipper, tapi file caption .txt di Google Drive tidak ikut diperbarui." : "Judul dan caption tersimpan.";
         cards[n].sig = "";  // redraw even when nothing changed (the editor closes, the note shows now)
         poll(id);
@@ -801,7 +799,7 @@ function jobActions(job) {
   if (!job.idle) {
     btn("Batalkan", async () => { try { await post(`/api/jobs/${job.id}/cancel`); poll(job.id); } catch (err) { say(box, err.message); } });
   } else {
-    if (driveReady && (job.clips || []).some(c => c.local && !c.drive_id))
+    if (driveReady && (job.clips || []).some(c => c.local && !c.drive_id && !c.drive_path))
       btn("Pindahkan ke Google Drive", async () => { try { await post(`/api/jobs/${job.id}/upload`); poll(job.id); } catch (err) { say(box, err.message); } });
     btn("Jalankan ulang dengan pengaturan ini", () => {
       fill(job.settings || {});
@@ -904,7 +902,7 @@ function show(job) {
   $("#timing").textContent = tm;
   $("#timing").hidden = !tm;
   // redraw the job box only on change: a rebuilt Batalkan button would lose keyboard focus every poll
-  const sk = JSON.stringify([job.status, job.message, job.error, job.title, (job.clips || []).map(c => [c.local, c.drive_id])]);
+  const sk = JSON.stringify([job.status, job.message, job.error, job.title, driveReady, (job.clips || []).map(c => [c.local, c.drive_id, c.drive_path])]);
   if (sk !== statusKey) {
     statusKey = sk;
     say($("#jobactions"), "");  // an action's error belongs to the state it failed in
@@ -996,30 +994,35 @@ async function loadHistory() {
   if (location.hash !== "#riwayat") return;  // user moved on while we were fetching
   $("#count").textContent = jobs.length ? `(${jobs.length})` : "";
   const list = $("#joblist");
-  const again = !!list.querySelector(".jobrow");  // a poll refresh: rows are already on screen
-  list.innerHTML = jobs.length ? "" : `<div class="panel empty"><b>Belum ada job</b>Clip yang kamu buat akan tercatat di sini.</div>`;
-  for (const j of jobs) {
-    const running = !j.idle;
-    const row = document.createElement("div");
-    row.className = "jobrow";
-    if (again) row.style.animation = "none"; else row.style.setProperty("--i", Math.min(list.children.length, 8));
-    row.innerHTML = `${j.thumb ? `<img src="/api/jobs/${j.id}/${j.thumb}" alt="">` : `<div class="ph"></div>`}
-      <div class="info">
-        <b>${esc(j.title || j.url)}</b>
-        <span class="meta num">${esc(fmtDate(j.created))} · ${j.clips} clip${j.source === "watch" ? " · otomatis dari pantauan channel" : ""}</span>
-        <span class="badge ${BADGE(j.status)}">${esc(LABEL[j.status] || j.status)}</span>
-      </div>
-      <div class="acts2"><button type="button" class="btn open">Buka</button>
-      <button type="button" class="btn del" ${running ? "disabled" : ""}>Hapus</button></div>`;
-    row.querySelector(".open").onclick = () => go(j.id);
-    row.querySelector(".del").onclick = async () => {
-      if (!confirm("Hapus job ini beserta file-nya di server? File yang sudah ada di Google Drive tidak ikut terhapus.")) return;
-      const r = await send("/api/jobs/" + j.id, {method: "DELETE"}).catch(err => ({ok: false, json: async () => ({detail: err.message})}));
-      if (!r.ok) say($("#hist .bhead"), errorText((await r.json().catch(() => ({detail: `Server error (HTTP ${r.status})`}))).detail));
-      else if (j.id === currentId) forget();  // "Buat clip" must open a clean form, not the deleted job
-      loadHistory();
-    };
-    list.append(row);
+  const sig = JSON.stringify(jobs.map(j => [j.id, j.title, j.url, j.created, j.clips, j.source, j.status, j.idle, j.thumb]));
+  if (sig !== histKey) {
+    const again = !!list.querySelector(".jobrow");  // a poll refresh: rows were already on screen
+    histKey = sig;
+    list.innerHTML = jobs.length ? "" : `<div class="panel empty"><b>Belum ada job</b>Clip yang kamu buat akan tercatat di sini.</div>`;
+    for (const j of jobs) {
+      const running = !j.idle;
+      const row = document.createElement("div");
+      row.className = "jobrow";
+      if (again) row.style.animation = "none"; else row.style.setProperty("--i", Math.min(list.children.length, 8));
+      row.innerHTML = `${j.thumb ? `<img src="/api/jobs/${j.id}/${j.thumb}" alt="">` : `<div class="ph"></div>`}
+        <div class="info">
+          <b>${esc(j.title || j.url)}</b>
+          <span class="meta num">${esc(fmtDate(j.created))} · ${j.clips} clip${j.source === "watch" ? " · otomatis dari pantauan channel" : ""}</span>
+          <span class="badge ${BADGE(j.status)}">${esc(LABEL[j.status] || j.status)}</span>
+        </div>
+        <div class="acts2"><button type="button" class="btn open">Buka</button>
+        <button type="button" class="btn del" ${running ? "disabled" : ""}>Hapus</button></div>`;
+      row.querySelector(".open").onclick = () => go(j.id);
+      row.querySelector(".del").onclick = async () => {
+        if (!confirm("Hapus job ini beserta file-nya di server? File yang sudah ada di Google Drive tidak ikut terhapus.")) return;
+        try {
+          await api("/api/jobs/" + j.id, {method: "DELETE"});
+          if (j.id === currentId) forget();  // "Buat clip" must open a clean form, not the deleted job
+          loadHistory();
+        } catch (err) { say($("#hist .bhead"), err.message); }
+      };
+      list.append(row);
+    }
   }
   if (jobs.some(j => !j.idle)) { clearTimeout(timer); timer = setTimeout(loadHistory, 4000); }
 }
@@ -1029,7 +1032,7 @@ function refreshCount() {
 }
 
 emptyBinder();
-loadSettings().catch(() => {}).finally(route);  // settings first: the job view needs to know whether Drive is ready
+loadSettings(true).catch(() => {}).finally(route);  // settings first: the job view needs to know whether Drive is ready
 refreshCount();
 </script>
 </body>

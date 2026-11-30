@@ -3,6 +3,7 @@
 A job is idle (done, error, cancelled, review) or has a run queued or working on it. Only idle jobs can be edited,
 queued or deleted; only non-idle ones can be cancelled. One lock covers every check-then-write, so two teammates
 clicking at once (or the API and a run's thread) never overwrite each other."""
+import contextlib
 import json
 import os
 import re
@@ -20,6 +21,7 @@ WAIT = {"analyze": "Menunggu job sebelumnya selesai...", "render": "Menunggu job
 
 _lock = threading.RLock()  # re-entrant: edit()/queue_run() save while holding it
 _cancelled = set()
+_dead = set()  # runs whose thread crashed before saving an idle status (e.g. disk full)
 
 
 class NotFound(Exception):
@@ -92,11 +94,24 @@ def step(job, status, message=""):
         save(job)
 
 
+def _busy(job):
+    return job.get("status") not in IDLE and job["id"] not in _dead
+
+
 def _start(job, queued_for, run):
+    _dead.discard(job["id"])
     job["queued_for"], job["error"] = queued_for, None  # a retry must not show the last failure while it waits
     step(job, "queued", WAIT[queued_for])  # saved before the thread starts: a double click sees it queued
     snapshot = dict(job)  # the run's thread changes job from now on; callers get a copy that stays put
-    threading.Thread(target=run, args=(job,), daemon=True).start()
+
+    def _run():
+        try:
+            run(job)
+        except BaseException:
+            _dead.add(job["id"])
+            raise
+
+    threading.Thread(target=_run, daemon=True).start()
     return snapshot
 
 
@@ -113,7 +128,7 @@ def queue_run(job_id, queued_for, run, prepare=None):
     same lock, and raise to refuse; run(job) is then called on its own thread."""
     with _lock:
         job = load(job_id)
-        if job.get("status") not in IDLE:
+        if _busy(job):
             raise Busy("Job ini masih berjalan")
         if prepare:
             prepare(job)
@@ -125,7 +140,7 @@ def edit(job_id, change):
     """Apply change(job) to an idle job and save it; returns what change returned."""
     with _lock:
         job = load(job_id)
-        if job.get("status") not in IDLE:  # the running thread would overwrite job.json
+        if _busy(job):  # the running thread would overwrite job.json
             raise Busy("Tunggu job selesai dulu")
         out = change(job)
         save(job)
@@ -134,7 +149,7 @@ def edit(job_id, change):
 
 def cancel(job_id):
     with _lock:
-        if load(job_id).get("status") in IDLE:
+        if not _busy(load(job_id)):
             raise NotRunning("Job ini tidak sedang berjalan")
         _cancelled.add(job_id)
 
@@ -142,7 +157,7 @@ def cancel(job_id):
 def delete(job_id):
     with _lock:
         d = folder(job_id)
-        if load(job_id).get("status") not in IDLE:
+        if _busy(load(job_id)):
             raise Busy("Job ini masih berjalan. Batalkan dulu.")
         try:
             shutil.rmtree(d)
@@ -155,4 +170,5 @@ def recover():
     for job in list(all()):
         if job.get("status") not in IDLE:
             job["error"] = "Server dimulai ulang sebelum job ini selesai. Silakan jalankan lagi."
-            step(job, "error", "Terhenti")
+            with contextlib.suppress(OSError):
+                step(job, "error", "Terhenti")
