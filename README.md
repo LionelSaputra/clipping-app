@@ -30,7 +30,7 @@ Tempel link livestream YouTube (yang sudah selesai) → AI memilih momen terbaik
 - **Pesan error yang jelas:** kalau YouTube memblokir server, video dibatasi umur atau khusus member, atau API key salah, status job menyebut langkah perbaikannya.
 - **Riwayat** semua job dengan preview, download, salin caption, batalkan, jalankan ulang, dan hapus.
 - **Google Drive:** clip + file caption `.txt` di-upload otomatis, dan file di server langsung dihapus.
-- **Menu Pengaturan** (ikon roda gigi): tema gelap/terang/ikuti sistem (per browser), lalu untuk seluruh tim: API key, alamat API dan model Claude, folder Google Drive, lama simpan video, upload cookies.txt, dan channel yang dipantau.
+- **Menu Pengaturan** (ikon roda gigi): tema gelap/terang/ikuti sistem dan bahasa Indonesia/English (per browser), lalu untuk seluruh tim: API key, alamat API dan model Claude, folder Google Drive, lama simpan video, upload cookies.txt, dan channel yang dipantau.
 
 ## Di mana clip disimpan?
 
@@ -159,10 +159,15 @@ python -m pytest -q
 ```
 app.py            FastAPI: halaman, API job, pengaturan, cookies, login
 jobs.py           Siklus job: simpan job.json, antre, batal, hapus (satu kunci untuk semua)
-pipeline.py       Analisis (caption, chat, audio, Claude), render ffmpeg, upload Drive, pantau channel
-static/           Halaman web (satu file) dan font Barlow Condensed
+pipeline.py       Orkestrator job, pengaturan/cookies, yt-dlp, upload Drive, pantau channel
+signals.py        Parsing caption YouTube, analisis live chat & puncak audio, timeline
+ai_select.py      Skema & prompt Claude untuk pemilihan clip, review editor, dan perbaikan subtitle
+subtitles.py      Potongan rapi (sentence snapping), pemotongan jeda hening, dan subtitle .ass
+framing.py        Deteksi wajah/facecam OpenCV, crop 9:16, dan render ffmpeg
+static/           Antarmuka web (index.html, app.css, app.js) dan font Barlow Condensed
 tests/            Test pytest
 .env.example      Contoh konfigurasi; salin ke .env
+LICENSE           Lisensi hak cipta
 ```
 
 Data job, pengaturan dari halaman Pengaturan, dan cookies tersimpan di `jobs/` (tidak ikut ke git).

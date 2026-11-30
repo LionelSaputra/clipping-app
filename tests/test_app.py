@@ -231,3 +231,13 @@ def test_crashed_thread_job_reports_idle():
         assert app_module.view({"id": "abcdef123456", "status": "rendering"})["idle"] is True
     finally:
         jobs._dead.discard("abcdef123456")
+
+
+def test_security_and_cache_headers():
+    for path in ("/", "/app.css", "/app.js"):
+        r = client.get(path)
+        assert r.status_code == 200
+        assert r.headers["x-content-type-options"] == "nosniff"
+        assert r.headers["referrer-policy"] == "no-referrer"
+        assert r.headers["x-frame-options"] == "DENY"
+        assert r.headers["cache-control"] == "no-cache"

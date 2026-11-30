@@ -372,8 +372,8 @@ def _fake_ai(monkeypatch, editor_keeps):
         return Review(verdicts=[Verdict(candidate=1, keep=editor_keeps, hook=9, payoff=8, context=7, start="0:03:02",
                                         end="0:03:30", teaser_start="0:03:20", teaser_end="0:03:22", hook_text="EH",
                                         title="ET", caption="EC", hashtags=["b"], reason="ER")])
-    monkeypatch.setattr(pipeline, "ask", ask)
-    monkeypatch.setattr(pipeline, "taste", lambda: [{"rating": 1, "title": "Bagus", "reason": "lucu"}])
+    monkeypatch.setattr(pipeline.ai_select, "ask", ask)
+    monkeypatch.setattr(pipeline.ai_select, "taste", lambda: [{"rating": 1, "title": "Bagus", "reason": "lucu"}])
     return prompts
 
 
@@ -774,8 +774,8 @@ def test_render_all_crop_modes_and_silent_video(tmp_path, monkeypatch):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=4",
                     "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-shortest", "-c:v", "libx264", "-c:a", "aac",
                     str(seg)], check=True)
-    monkeypatch.setattr(pipeline, "scan_faces", lambda *a: ([[(100, 10000, 100)]] * 8, 0.5, 640, 360))
-    monkeypatch.setattr(pipeline, "facecam", lambda *a: (100, 100, 80))
+    monkeypatch.setattr(pipeline.framing, "scan_faces", lambda *a: ([[(100, 10000, 100)]] * 8, 0.5, 640, 360))
+    monkeypatch.setattr(pipeline.framing, "facecam", lambda *a: (100, 100, 80))
     for i, crop in enumerate(("fit", "face", "stack"), 1):
         out, mode, _ = render(seg, i, [], tmp_path, Settings(crop=crop, title_overlay=False, subtitles=False), "T", 0.0, 3.0)
         assert mode == crop and (tmp_path / out).exists()

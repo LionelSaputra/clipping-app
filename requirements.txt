@@ -1,7 +1,7 @@
-fastapi
-uvicorn
-yt-dlp[default]  # includes the YouTube JS challenge solver (needs node or deno installed)
-faster-whisper
-opencv-python-headless<5  # 5.x dropped CascadeClassifier
-anthropic
-truststore
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+yt-dlp[default]>=2025.1  # includes the YouTube JS challenge solver (needs node or deno installed)
+faster-whisper>=1.1,<2
+opencv-python-headless>=4.10,<5  # 5.x dropped CascadeClassifier
+anthropic>=0.90,<3
+truststore>=0.10,<1

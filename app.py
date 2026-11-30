@@ -57,7 +57,10 @@ async def basic_auth(request: Request, call_next):
 async def fresh_page(request: Request, call_next):
     """The page must revalidate: a browser's heuristic cache would otherwise keep showing an old UI after an update."""
     response = await call_next(request)
-    if response.headers.get("content-type", "").startswith("text/html"):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    if response.headers.get("content-type", "").startswith(("text/html", "text/css", "application/javascript", "text/javascript")):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
@@ -83,7 +86,7 @@ class ClipText(BaseModel):
 
 
 class ConfigIn(pipeline.Config):
-    anthropic_api_key: str | None = Field(None, max_length=300)  # None = keep the saved key, "" = remove it
+    anthropic_api_key: str | None = Field(default=None, max_length=300)  # type: ignore[assignment]  # None = keep saved, "" = remove
     version: int | None = None
 
 
@@ -108,8 +111,7 @@ def channel_url(url):
     except ValueError:
         return None
     m = re.match(r"/(@[\w.-]+|channel/UC[\w-]{22}|c/[\w.-]+|user/[\w.-]+)(?=/|$)", u.path)
-    ok = u.scheme in ("http", "https") and u.hostname in YT_HOSTS - {"youtu.be"} and m
-    return f"https://www.youtube.com/{m.group(1)}" if ok else None
+    return f"https://www.youtube.com/{m.group(1)}" if m and u.scheme in ("http", "https") and u.hostname in YT_HOSTS - {"youtu.be"} else None
 
 
 def _config_version():
@@ -145,9 +147,12 @@ _config_lock = threading.Lock()  # two teammates saving at once must not lose ea
 def set_config(body: ConfigIn):
     chans = []
     for c in body.watch_channels:
-        if c.strip() and not (u := channel_url(c)):
+        if not c.strip():
+            continue
+        u = channel_url(c)
+        if not u:
             raise HTTPException(400, f"Bukan link channel YouTube: {c}. Contoh: https://www.youtube.com/@namachannel")
-        if c.strip() and u not in chans:
+        if u not in chans:
             chans.append(u)
     with _config_lock:
         if body.version is not None and body.version != _config_version():

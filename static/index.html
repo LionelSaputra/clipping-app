@@ -1,1039 +1,232 @@
 <!doctype html>
 <html lang="id">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
-<title>Clipper</title>
-<script>try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
-<style>
-  @font-face { font-family: "Barlow Condensed"; font-weight: 400; font-display: swap; src: url("fonts/barlow-condensed-400-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122, U+2212; }
-  @font-face { font-family: "Barlow Condensed"; font-weight: 400; font-display: swap; src: url("fonts/barlow-condensed-400-latin-ext.woff2") format("woff2"); unicode-range: U+0100-024F, U+1E00-1EFF; }
-  @font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap; src: url("fonts/barlow-condensed-700-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122, U+2212; }
-  @font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap; src: url("fonts/barlow-condensed-700-latin-ext.woff2") format("woff2"); unicode-range: U+0100-024F, U+1E00-1EFF; }
-  :root {
-    /* neutral graphite ramp: every surface comes from these five steps (no tinted greys) */
-    --s0:#111111; --s1:#191919; --s2:#202020; --s3:#2a2a2a; --s4:#3d3d3d; --line:#333333;
-    --ink:#ededeb; --mute:#a3a3a0;
-    /* the stat block ("card stock"): cream on dark, a quiet paper grey on light */
-    --cream:#efe6d2; --cink:#1c1c1b; --cmute:#625d51; --cbar:#d8ccb2; --stock-edge:transparent;
-    --primary:#efe6d2; --on-primary:#1c1c1b; --edge:#efe6d2; --focus:#efe6d2;
-    --common:#8f8f8b; --rare:#6f8dff; --super:#e0b341;  /* pips: each 3:1 or more on the card */
-    --run:#6fc5a0;            /* reserved: the running job and its current stage, nothing else */
-    --run-tint:#142a20;
-    --bad:#ff9a9a; --bad-tint:#351b1b;
-    --wait:#ffe08a; --wait-tint:#302a14;
-    --sheen:#ffffff8c;                /* foil sweep over the best card's stat block */
-    --on-art:#c8c8c4; --art-scrim:#111111b3;  /* text and play-button scrim over video, same in both themes */
-    --cond:"Barlow Condensed", system-ui, sans-serif;
-    color-scheme:dark;
-  }
-  /* light: neutral paper; the stat block becomes a quiet grey panel and the primary action turns ink */
-  :root[data-theme=light] {
-    --s0:#f5f5f4; --s1:#ffffff; --s2:#fafaf9; --s3:#e7e7e5; --s4:#d4d4d1; --line:#e2e2df;
-    --ink:#171716; --mute:#5f5f5b;
-    --cream:#f4f4f2; --cink:#171716; --cmute:#66665f; --cbar:#dcdcd7; --stock-edge:#e7e7e5;
-    --primary:#171716; --on-primary:#ffffff; --edge:#171716; --focus:#171716;
-    --common:#63635f; --rare:#2f5cf0; --super:#8a6400;
-    --run:#23845f; --run-tint:#dcefe5; --bad:#b3261e; --bad-tint:#fbe4e2; --wait:#8a6200; --wait-tint:#f7ecc6;
-    --sheen:#ffffffd9;
-    color-scheme:light;
-  }
-  @media (prefers-color-scheme: light) {
-    :root:not([data-theme]) {
-      --s0:#f5f5f4; --s1:#ffffff; --s2:#fafaf9; --s3:#e7e7e5; --s4:#d4d4d1; --line:#e2e2df;
-      --ink:#171716; --mute:#5f5f5b;
-      --cream:#f4f4f2; --cink:#171716; --cmute:#66665f; --cbar:#dcdcd7; --stock-edge:#e7e7e5;
-      --primary:#171716; --on-primary:#ffffff; --edge:#171716; --focus:#171716;
-      --common:#63635f; --rare:#2f5cf0; --super:#8a6400;
-      --run:#23845f; --run-tint:#dcefe5; --bad:#b3261e; --bad-tint:#fbe4e2; --wait:#8a6200; --wait-tint:#f7ecc6;
-      --sheen:#ffffffd9;
-      color-scheme:light;
-    }
-  }
-  * { box-sizing: border-box; }
-  html { scrollbar-color: var(--s4) var(--s0); }
-  body { margin:0; background:var(--s0); color:var(--ink); font:400 15px/1.5 system-ui, sans-serif; caret-color:var(--focus); }
-  ::selection { background:var(--primary); color:var(--on-primary); }
-  :focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
-  .num, input[type=number], .times input { font-variant-numeric: tabular-nums; }
-  a { color:inherit; text-underline-offset:3px; }
-  [hidden] { display:none !important; }
-
-  header { position:sticky; top:0; z-index:5; display:flex; align-items:stretch; gap:32px; height:64px; padding:0 40px; background:var(--s1); border-bottom:1px solid var(--s3); }
-  header h1 { margin:0; align-self:center; display:flex; align-items:center; gap:10px; font:700 26px/1 var(--cond); letter-spacing:.04em; }
-  header h1 svg { width:26px; height:26px; flex:none; }
-  nav { display:flex; gap:4px; }
-  nav button { background:none; border:0; border-bottom:2px solid transparent; color:var(--mute); font:500 15px system-ui, sans-serif; padding:0 14px; cursor:pointer; transition:color .15s, border-color .2s; }
-  nav button:hover { color:var(--ink); }
-  nav button[aria-pressed=true] { color:var(--ink); border-bottom-color:var(--focus); }
-
-  main { display:grid; grid-template-columns:400px minmax(0,1fr); gap:32px; max-width:1440px; margin:0 auto; padding:28px 40px 56px; align-items:start; }
-  .panel { background:var(--s1); border:1px solid var(--s3); border-radius:12px; padding:22px; }
-  aside.panel { position:sticky; top:92px; }
-  h2 { margin:0; font:700 22px/1.1 var(--cond); letter-spacing:.03em; }
-
-  input, select, textarea, button { font:inherit; color:var(--ink); }
-  input, select, textarea { width:100%; border:1px solid var(--line); border-radius:8px; background:var(--s0); padding:10px 12px; transition:border-color .15s; }
-  input:hover, select:hover, textarea:hover { border-color:var(--s4); }
-  input::placeholder, textarea::placeholder { color:var(--mute); }
-  input[type=checkbox], input[type=range] { width:auto; accent-color:var(--focus); }
-  input[type=checkbox] { width:18px; height:18px; margin:0; flex:none; }
-  input[type=color] { height:42px; padding:3px; }
-  textarea { resize:vertical; min-height:64px; }
-  .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:42px; padding:8px 16px; border-radius:8px; border:1px solid var(--line); background:var(--s2); color:var(--ink); font-weight:500; text-decoration:none; cursor:pointer; transition:background .15s, border-color .15s, transform .12s; }
-  .btn:active:not(:disabled) { transform:scale(.97); }
-  .btn:hover { background:var(--s3); border-color:var(--s4); }
-  .btn.primary { background:var(--primary); border-color:var(--edge); color:var(--on-primary); font-weight:600; }
-  .btn.primary:hover { filter:brightness(1.06); }
-  .btn:disabled { opacity:.5; cursor:not-allowed; }
-
-  #f label.lbl { display:block; font-weight:500; margin-bottom:8px; }
-  .urlrow { display:flex; gap:8px; } .urlrow input { flex:1; min-width:0; }
-  #go { width:100%; margin-top:12px; }
-  .howto { list-style:none; margin:14px 0 0; padding:0; display:grid; gap:8px; text-align:left; max-width:340px; }
-  .howto li { display:grid; grid-template-columns:24px 1fr; gap:10px; align-items:start; font-size:14px; }
-  .howto b { display:grid; place-items:center; width:24px; height:24px; border-radius:50%; background:var(--s2); border:1px solid var(--line); font:700 13px/1 var(--cond); color:var(--ink); }
-  .legend { display:inline-flex; align-items:center; gap:6px; }
-  .legend .pip { width:8px; height:8px; } .legend .pip.super { outline-offset:1.5px; outline-width:1.5px; }
-  #storage { margin:12px 0 0; font-size:13px; color:var(--mute); }
-  details.settings { margin-top:16px; border-top:1px solid var(--s3); }
-  details.settings > summary { cursor:pointer; padding:14px 0 6px; font-weight:600; }
-  summary { list-style:none; display:flex; align-items:center; gap:10px; }
-  summary::-webkit-details-marker { display:none; }
-  summary::before { content:""; flex:none; width:7px; height:7px; border:solid var(--mute); border-width:0 2px 2px 0; transform:rotate(-45deg); transition:transform .2s; }
-  details[open] > summary::before { transform:rotate(45deg); }
-  #setsum { margin:0 0 4px; color:var(--mute); font-size:13px; }
-  .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; padding:8px 0 4px; }
-  .grid h2 { grid-column:1/-1; margin:12px 0 0; padding-top:12px; border-top:1px solid var(--s3); font:700 16px/1 var(--cond); letter-spacing:.06em; text-transform:uppercase; color:var(--mute); }
-  .grid label { display:flex; flex-direction:column; gap:6px; font-size:13px; color:var(--mute); }
-  .grid label.check { grid-column:1/-1; flex-direction:row; align-items:flex-start; gap:10px; color:var(--ink); font-size:14px; }
-  .grid .wide { grid-column:1/-1; }
-
-  .job { margin-top:22px; padding-top:20px; border-top:1px solid var(--s3); }
-  #jobhead { margin:0 0 4px; font-weight:600; font-size:16px; line-height:1.35; }
-  #jobhead a { text-decoration:none; } #jobhead a:hover { text-decoration:underline; }
-  #jobdate { margin:0; color:var(--mute); font-size:13px; }
-  #status { margin-top:12px; font:400 14px/1.45 system-ui, sans-serif; white-space:pre-wrap; word-break:break-word; background:var(--s0); border:1px solid var(--s3); border-radius:8px; padding:10px 12px; }
-  #status:empty { display:none; }
-  #timing { margin:8px 0 0; color:var(--mute); font-size:13px; }
-  .stag { display:inline-block; margin-right:8px; font:700 14px/1 var(--cond); letter-spacing:.08em; text-transform:uppercase; }
-  #status.run .stag { color:var(--run); }
-  #status.run { border-color:var(--run); }
-  #status.error { border-color:var(--bad); color:var(--bad); background:var(--bad-tint); }
-  .track { height:4px; margin-top:14px; background:var(--s3); border-radius:4px; overflow:hidden; }
-  .track b { display:block; height:100%; background:var(--run); transition:width .6s cubic-bezier(.16,1,.3,1); }
-  #stages { list-style:none; margin:14px 0 0; padding:0; display:grid; gap:9px; }
-  #stages li { display:grid; grid-template-columns:14px 1fr; gap:10px; align-items:center; color:var(--mute); font-size:13px; }
-  #stages .dot { width:10px; height:10px; border-radius:50%; border:1.5px solid var(--s4); }
-  #stages .ok .dot { background:var(--s4); }
-  #stages .now { color:var(--ink); } #stages .now .dot { position:relative; border-color:var(--run); background:var(--run); }
-  #stages .now .dot::after { content:""; position:absolute; inset:-5px; border-radius:50%; border:1.5px solid var(--run); animation:ping 1.8s cubic-bezier(.16,1,.3,1) infinite; }
-  @keyframes ping { from { transform:scale(.5); opacity:.9; } to { transform:scale(1.6); opacity:0; } }
-  #stages .wait .dot { border-color:var(--wait); background:var(--wait); }
-  #jobactions { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
-  #jobactions:empty { display:none; }
-
-  main:not([hidden]) { animation:view .35s cubic-bezier(.16,1,.3,1); }
-  @keyframes view { from { opacity:.4; transform:translateY(6px); } }
-  .work { display:grid; gap:28px; min-width:0; }
-  #review > details { background:var(--s1); border:1px solid var(--s3); border-radius:12px; padding:0 20px; }
-  #review > details > summary { cursor:pointer; padding:16px 0; font:700 20px/1.1 var(--cond); letter-spacing:.03em; }
-  #review .muted { color:var(--mute); font-size:14px; margin:0 0 12px; }
-  .cand { border-top:1px solid var(--s3); padding:14px 0; }
-  .cand label.check { display:flex; gap:12px; align-items:flex-start; cursor:pointer; }
-  .cand .ctitle { font-weight:600; }
-  .cand .cmeta { display:inline-flex; align-items:center; gap:6px; margin-left:8px; color:var(--mute); font-size:13px; }
-  .cand p { margin:4px 0 10px 30px; font-size:14px; color:var(--mute); }
-  .times { display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end; margin-left:30px; }
-  .times label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--mute); }
-  .times input { width:110px; }
-  .pv iframe { width:100%; max-width:520px; aspect-ratio:16/9; border:0; border-radius:8px; margin:10px 0 0 30px; display:block; }
-  .rendered { white-space:nowrap; color:var(--ink); font-size:13px; background:var(--s3); border-radius:99px; padding:1px 8px; }
-  #render-btn { margin:6px 0 18px; }
-
-  .bhead { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
-  .bhead span { color:var(--mute); font-size:13px; }
-  .sleeve { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:20px; }
-  .empty { grid-column:1/-1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; min-height:260px; text-align:center; color:var(--mute); padding:24px; }
-  .empty b { font:700 20px/1.1 var(--cond); color:var(--ink); letter-spacing:.03em; }
-  .ghosts { display:flex; gap:12px; margin-bottom:14px; }
-  .ghosts i { width:54px; aspect-ratio:9/16; border:1.5px dashed var(--s4); border-radius:8px; }
-  .ghosts i:nth-child(2) { transform:translateY(-6px); border-color:var(--mute); }
-  /* the pocket is only the grid slot and the hover target; the card inside is the one surface, and it lifts */
-  .pocket { min-width:0; }
-  .card { background:var(--s1); border:1px solid var(--s3); border-radius:14px; padding:10px;
-    transition:transform .3s cubic-bezier(.16,1,.3,1), border-color .2s;
-    animation:slot .6s cubic-bezier(.16,1,.3,1) backwards; animation-delay:calc(var(--i, 0) * 70ms); }
-  .pocket:hover .card { transform:translateY(-3px); border-color:var(--s4); }
-  .dealt .card, .dealt .bar b, .dealt .stats::before { animation:none; }
-  @keyframes slot { from { opacity:.35; transform:translateY(16px) scale(.98); } }
-  .art { aspect-ratio:9/16; width:100%; background:#000; border-radius:8px; border:0; display:block; overflow:hidden; }
-  /* capped so the actions under the stat block stay on a laptop screen; the frame letterboxes in black */
-  .art:not(.frame) { max-height:52vh; }
-  .art.poster { position:relative; padding:0; cursor:pointer; background:#000 center / contain no-repeat; }
-  .art.poster svg { position:absolute; inset:0; margin:auto; width:56px; height:56px; color:#f5f5f4; transition:transform .25s cubic-bezier(.16,1,.3,1); }
-  .art.poster:hover svg { transform:scale(1.12); } .art.poster:active svg { transform:scale(.94); }
-  /* Drive's player has a ~290px minimum width and pins left, so a narrow card crops it. Render it at a
-     phone size it handles and scale it to the card; --k is set from the frame's width in JS. */
-  .frame { position:relative; overflow:hidden; aspect-ratio:9/16; height:auto; }
-  .frame iframe { position:absolute; top:0; left:0; width:360px; height:640px; border:0; transform-origin:0 0; transform:scale(var(--k, 1)); }
-  .art.gone { display:flex; align-items:center; justify-content:center; text-align:center; padding:16px; color:var(--on-art); font-size:13px; background:#000 center / contain no-repeat; }
-  .name { display:flex; align-items:center; gap:10px; margin-top:10px; padding:0 2px; }
-  .name h3 { flex:1; min-width:0; margin:0; font:700 17px/1.2 var(--cond); letter-spacing:.01em; overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; text-wrap:balance; }
-  .pip { flex:none; width:10px; height:10px; border-radius:50%; }
-  .pip.common { background:var(--common); } .pip.rare { background:var(--rare); } .pip.super { background:var(--super); }
-  .pip.super { outline:2px solid var(--super); outline-offset:2px; }  /* the job's best card: a ring, so the tier is not colour alone */
-  .hookline { margin:6px 2px 0; font-size:13px; color:var(--mute); }
-  .hookline b { color:var(--ink); font-weight:600; }
-  .stats { position:relative; overflow:hidden; margin-top:8px; background:var(--cream); color:var(--cink); border:1px solid var(--stock-edge); border-radius:8px; padding:9px 12px; }
-  /* the binder's one authored moment: the job's best card catches the light as it slots in, and again on hover */
-  .best .stats::before, .best .stats::after { content:""; position:absolute; inset:0; pointer-events:none; transform:translateX(-70%);  /* at rest the band sits clipped just off the left edge */
-    background:linear-gradient(105deg, transparent 35%, var(--sheen) 50%, transparent 65%); }
-  .best .stats::before { animation:sheen 1.1s calc(.55s + var(--i, 0) * 70ms) cubic-bezier(.45,0,.55,1); }
-  .best:hover .stats::after { animation:sheen .7s cubic-bezier(.45,0,.55,1) forwards; }
-  @keyframes sheen { to { transform:translateX(70%); } }
-  .row3 { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
-  .k { font:700 11px/1 var(--cond); letter-spacing:.12em; color:var(--cmute); }
-  .v { font:700 20px/1.2 var(--cond); }
-  .bar { height:3px; background:var(--cbar); border-radius:4px; margin-top:8px; overflow:hidden; }
-  .bar b { display:block; height:100%; background:var(--cink); border-radius:4px; transform-origin:left; animation:fill .9s calc(.3s + var(--i, 0) * 70ms) cubic-bezier(.16,1,.3,1) both; }
-  @keyframes fill { from { transform:scaleX(0); } }
-  .note { font-size:13px; color:var(--cmute); margin-top:5px; }
-  .reason { margin:8px 2px 0; font-size:13px; color:var(--mute); text-wrap:pretty; }
-  .err { margin:8px 0 0; padding:8px 10px; border-radius:8px; font-size:13px; color:var(--bad); background:var(--bad-tint); }
-  /* what the team comes back for (caption, file, rating) sits right under the stat block; notes follow */
-  .acts { display:grid; gap:8px; margin-top:8px; }
-  .acts .get { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:8px; }
-  .acts .rates { display:flex; align-items:center; gap:8px; }
-  .acts .rlabel { margin-right:auto; color:var(--mute); font-size:13px; }
-  .acts .btn { min-height:44px; padding:4px 10px; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:transparent; }
-  .acts .btn:hover { background:var(--s2); }
-  .copy svg { width:16px; height:16px; flex:none; }
-  .copy.done { border-color:var(--focus); } .copy.done svg { animation:pop .35s cubic-bezier(.16,1,.3,1); }
-  @keyframes pop { 40% { transform:scale(1.3); } }
-  .acts .rate { width:44px; padding:0; }
-  .more { margin-top:4px; }
-  /* inline feedback beside the control that caused it (instead of a blocking alert) */
-  .say { margin:8px 0 0; font-size:13px; color:var(--mute); white-space:pre-line; }
-  .say.bad { color:var(--bad); background:var(--bad-tint); padding:8px 10px; border-radius:8px; }
-  .manual { margin-top:8px; font-size:13px; min-height:120px; }
-  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-  .rate svg { width:18px; height:18px; }
-  .acts .rate.on, .rate.on { background:var(--primary); border-color:var(--edge); color:var(--on-primary); }
-
-  #joblist { display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; }  /* minmax: a long nowrap title must not widen the row past a phone screen */
-  .jobrow { display:flex; gap:14px; align-items:center; background:var(--s1); border:1px solid var(--s3); border-radius:14px; padding:10px; transition:border-color .2s; animation:slot .5s cubic-bezier(.16,1,.3,1) backwards; animation-delay:calc(var(--i, 0) * 40ms); }
-  .jobrow:hover { border-color:var(--s4); }
-  .jobrow img, .jobrow .ph { width:54px; height:96px; object-fit:cover; border-radius:8px; background:#000; flex:none; }
-  .jobrow .info { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
-  .jobrow .info b { font:700 18px/1.2 var(--cond); letter-spacing:.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .jobrow .meta { color:var(--mute); font-size:13px; }
-  .jobrow .acts2 { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
-  .badge { align-self:flex-start; padding:2px 10px; border-radius:99px; font-size:13px; background:var(--s3); color:var(--mute); }
-  .badge.run { background:var(--run-tint); color:var(--run); }
-  .badge.done { background:var(--s2); color:var(--ink); border:1px solid var(--line); }
-  .badge.error { background:var(--bad-tint); color:var(--bad); }
-  .badge.review { background:var(--wait-tint); color:var(--wait); }
-  .histhead { margin-bottom:14px; }
-
-  .gear { margin-left:auto; display:flex; align-items:center; background:none; border:0; border-bottom:2px solid transparent; color:var(--mute); padding:0 10px; cursor:pointer; }
-  .gear:hover { color:var(--ink); } .gear[aria-pressed=true] { color:var(--ink); border-bottom-color:var(--focus); }
-  .gear svg { transition:transform .4s cubic-bezier(.16,1,.3,1); } .gear:hover svg { transform:rotate(45deg); }
-  .gear svg { width:22px; height:22px; }
-  .confwrap { grid-column:1/-1; width:100%; max-width:760px; margin:0 auto; display:grid; gap:16px; }
-  .confwrap .panel > h2 { margin-bottom:6px; }
-  .confwrap .grid { padding-top:0; } .confwrap .grid h2:first-child { margin-top:0; padding-top:0; border-top:0; }
-  .seg { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
-  .seg label { display:flex; align-items:center; gap:8px; padding:8px 14px; border:1px solid var(--line); border-radius:8px; background:var(--s0); cursor:pointer; }
-  .seg input { width:auto; margin:0; accent-color:var(--focus); }
-  .seg label:has(input:checked) { border-color:var(--focus); }
-  .hint { margin:0; max-width:70ch; color:var(--mute); font-size:13px; text-wrap:pretty; }
-  .hint.bad { color:var(--bad); }
-  .cfgacts { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:14px; }
-  .linkbtn { background:none; border:0; padding:0; margin:6px 2px 0; color:var(--mute); font-size:13px; text-decoration:underline; text-underline-offset:3px; cursor:pointer; }
-  .linkbtn:hover { color:var(--ink); }
-  .editbox, .cand .edit > div { display:grid; gap:8px; margin-top:8px; }
-  .editbox label, .cand .edit label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--mute); }
-  .editbox .row { display:flex; gap:6px; } .editbox .btn { min-height:36px; flex:1; }
-  .cand details.edit { margin:0 0 10px 30px; }
-  .cand details.edit summary { cursor:pointer; font-size:13px; color:var(--mute); padding:2px 0; }
-
-  @media (max-width: 1000px) {
-    body.has-clips .work { order:-1; }  /* on a phone the team comes back for the cards */
-    header { gap:16px; padding:0 16px; }
-    main { grid-template-columns:minmax(0,1fr); padding:16px 16px 40px; gap:20px; }
-    aside.panel { position:static; padding:18px; }
-    .sleeve { gap:14px; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); }
-    .grid { grid-template-columns:1fr; }
-    /* phone: the art spans the card and stays short enough that name and stats land above the fold */
-    .art { width:100%; height:44svh; aspect-ratio:auto; }
-    .art.frame { height:auto; aspect-ratio:9/16; }  /* playing: the full card width at 9:16; the stats can wait */
-    .times, .cand p, .cand details.edit { margin-left:0; } .pv iframe { margin-left:0; }
-  }
-  @media (max-width: 480px) {
-    header { gap:10px; } header h1 { font-size:22px; } nav button { padding:0 9px; } .gear { padding:0 6px; }
-    .jobrow { flex-wrap:wrap; } .jobrow .acts2 { width:100%; justify-content:stretch; } .jobrow .acts2 .btn { flex:1; }
-  }
-  /* Windows "Animation effects: off" reports reduced motion: keep gentle feedback (fades, colour, the check swap) */
-  @media (prefers-reduced-motion: reduce) {
-    @keyframes slot { from { opacity:.35; } }
-    @keyframes view { from { opacity:.4; } }
-    @keyframes fill { from { opacity:0; } }
-    @keyframes ping { from { opacity:.9; } to { opacity:0; } }
-    @keyframes pop { 40% { opacity:.35; } }
-    .best .stats::before, .best .stats::after { display:none; }
-    .pocket:hover .card, .gear:hover svg, .art.poster:hover svg, .art.poster:active svg { transform:none; }
-    .btn:active:not(:disabled) { transform:none; filter:brightness(.9); }
-    .art.poster:hover svg { opacity:.85; }
-    .track b { transition:none; }
-  }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Clipper</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Crect x='7' y='2.5' width='14' height='19' rx='2.5' fill='none' stroke='%23a3a3a0' stroke-width='1.8' transform='rotate(10 14 12)'/%3E%3Crect x='4' y='4.5' width='14' height='19' rx='2.5' fill='%23191919' stroke='%23ededeb' stroke-width='1.8'/%3E%3Crect x='6.5' y='15.5' width='9' height='5' rx='1' fill='%23efe6d2'/%3E%3C/svg%3E">
+  <script>try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; const l = localStorage.getItem("lang"); if (l === "en") document.documentElement.lang = "en"; } catch { }</script>
+  <link rel="stylesheet" href="app.css">
 </head>
+
 <body>
-<header>
-  <h1><svg viewBox="0 0 26 26" aria-hidden="true"><rect x="7" y="2.5" width="14" height="19" rx="2.5" fill="none" stroke="var(--mute)" stroke-width="1.6" transform="rotate(10 14 12)"/><rect x="4" y="4.5" width="14" height="19" rx="2.5" fill="var(--s1)" stroke="currentColor" stroke-width="1.6"/><rect x="6.5" y="15.5" width="9" height="5" rx="1" fill="var(--primary)"/></svg>Clipper</h1>
-  <nav>
-    <button id="nav-create" aria-pressed="true">Buat clip</button>
-    <button id="nav-hist" aria-pressed="false">Riwayat <span id="count" class="num"></span></button>
-  </nav>
-  <button id="nav-conf" class="gear" aria-pressed="false" aria-label="Pengaturan" title="Pengaturan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
-</header>
+  <header>
+    <h1><svg viewBox="0 0 26 26" aria-hidden="true">
+        <rect x="7" y="2.5" width="14" height="19" rx="2.5" fill="none" stroke="var(--mute)" stroke-width="1.6"
+          transform="rotate(10 14 12)" />
+        <rect x="4" y="4.5" width="14" height="19" rx="2.5" fill="var(--s1)" stroke="currentColor" stroke-width="1.6" />
+        <rect x="6.5" y="15.5" width="9" height="5" rx="1" fill="var(--primary)" />
+      </svg>Clipper</h1>
+    <nav aria-label="Utama">
+      <a id="nav-create" href="#" aria-current="page">Buat clip</a>
+      <a id="nav-hist" href="#riwayat">Riwayat <span id="count" class="num"></span></a>
+    </nav>
+    <a id="nav-conf" class="gear" href="#pengaturan" aria-label="Pengaturan" title="Pengaturan"><svg viewBox="0 0 24 24"
+        fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
+        aria-hidden="true">
+        <circle cx="12" cy="12" r="3" />
+        <path
+          d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
+      </svg></a>
+  </header>
 
-<main id="create">
-  <aside class="panel">
-    <form id="f">
-      <label class="lbl" for="url">Link livestream YouTube (yang sudah selesai)</label>
-      <div class="urlrow">
-        <input type="url" id="url" name="url" required placeholder="https://www.youtube.com/watch?v=…" autocomplete="off">
-        <button type="button" class="btn" id="paste" hidden>Tempel</button>
+  <main>
+    <section id="create" class="view">
+      <aside class="panel">
+        <form id="f" novalidate>
+          <label class="lbl" for="url">Link livestream YouTube (yang sudah selesai)</label>
+          <div class="urlrow">
+            <input type="url" id="url" name="url" required placeholder="youtube.com/watch?v=…" autocomplete="off">
+            <button type="button" class="btn" id="paste" hidden>Tempel</button>
+          </div>
+          <button class="btn primary" id="go">Buat clip</button>
+          <p id="storage"></p>
+          <details class="settings">
+            <summary>Pengaturan clip</summary>
+            <div class="grid">
+              <label class="wide">Jumlah clip maksimal <input type="number" name="max_clips" min="1" max="15"></label>
+              <label>Durasi minimum (detik) <input type="number" name="min_sec" min="10" max="170"></label>
+              <label>Durasi maksimum (detik) <input type="number" name="max_sec" min="20" max="173"></label>
+              <label class="check"><input type="checkbox" name="review"> Pilih sendiri dulu sebelum render</label>
+              <label class="wide">Instruksi tambahan untuk AI (opsional)
+                <textarea name="instructions" maxlength="500"
+                  placeholder="mis. pilih momen lucu saja, hindari bagian baca donasi"></textarea>
+              </label>
+
+              <details class="adv">
+                <summary>Opsi lanjutan (crop, subtitle, sinyal AI)</summary>
+                <div class="grid">
+                  <p class="glabel">Seleksi AI</p>
+                  <label>Skor AI minimum (0-100) <input type="number" name="min_score" min="0" max="100"></label>
+                  <label>Bahasa judul &amp; caption
+                    <select name="language">
+                      <option value="auto">Ikuti video</option>
+                      <option value="id">Indonesia</option>
+                      <option value="en">English</option>
+                    </select>
+                  </label>
+                  <label class="check"><input type="checkbox" name="use_chat"> Pakai live chat untuk mencari momen
+                    paling ramai</label>
+                  <label class="check"><input type="checkbox" name="use_audio"> Deteksi teriakan &amp; momen heboh
+                    dari audio</label>
+                  <label class="check"><input type="checkbox" name="ai_editor"> Editor AI: buang momen yang kurang
+                    menarik (lebih ketat)</label>
+
+                  <p class="glabel">Tampilan video</p>
+                  <label class="wide">Mode crop
+                    <select name="crop">
+                      <option value="auto">Otomatis (pilih sesuai isi video)</option>
+                      <option value="stack">Gaming: facecam di atas, layar game utuh di bawah</option>
+                      <option value="face">Ikuti wajah</option>
+                      <option value="center">Potong tengah</option>
+                      <option value="fit">Video utuh + latar blur</option>
+                    </select>
+                  </label>
+                  <label class="check"><input type="checkbox" name="title_overlay"> Tampilkan teks hook di atas
+                    video</label>
+                  <label class="check"><input type="checkbox" name="teaser"> Teaser: buka clip dengan 1–4 detik
+                    paling heboh, lalu putar dari awal</label>
+                  <label class="check"><input type="checkbox" name="cut_silence"> Potong jeda hening (suara game
+                    yang keras tidak dipotong)</label>
+
+                  <p class="glabel">Subtitle</p>
+                  <label class="check"><input type="checkbox" name="subtitles"> Tampilkan subtitle</label>
+                  <label class="check"><input type="checkbox" name="sub_ai_fix"> Rapikan ejaan &amp; tanda baca
+                    dengan AI</label>
+                  <label class="wide">Ukuran huruf: <output id="size-out" class="num"></output> <input type="range"
+                      name="sub_size" min="40" max="140" step="2"></label>
+                  <label>Warna kata yang diucapkan <input type="color" name="sub_color"></label>
+                  <label>Kata per baris <input type="number" name="sub_words" min="1" max="6"></label>
+                  <label class="wide">Posisi
+                    <select name="sub_position">
+                      <option value="bottom">Bawah</option>
+                      <option value="middle">Tengah</option>
+                      <option value="top">Atas</option>
+                    </select>
+                  </label>
+                  <label class="check"><input type="checkbox" name="sub_upper"> HURUF BESAR</label>
+
+                  <p class="glabel" id="drive-head" hidden>Penyimpanan</p>
+                  <label class="check" id="drive-row" hidden><input type="checkbox" name="upload_drive"> Upload ke
+                    Google Drive (file di server langsung dihapus setelah upload)</label>
+                </div>
+              </details>
+            </div>
+          </details>
+          <p id="setsum" class="num"></p>
+        </form>
+      </aside>
+
+      <div class="work">
+        <section class="panel job" id="jobbox" hidden>
+          <div class="jobmeta">
+            <p id="jobhead"></p>
+            <p id="jobdate"></p>
+          </div>
+          <div id="status" role="status"></div>
+          <p id="timing" class="num" hidden></p>
+          <div class="track" id="track" hidden><b></b></div>
+          <ol id="stages" hidden></ol>
+          <div id="jobactions"></div>
+        </section>
+        <div id="review"></div>
+        <section id="binder-sec">
+          <div class="bhead">
+            <h2>Binder tim</h2><span id="binder-note"></span>
+          </div>
+          <div class="sleeve" id="clips"></div>
+        </section>
       </div>
-      <button class="btn primary" id="go">Buat clip</button>
-      <p id="storage"></p>
-      <details class="settings">
-        <summary>Pengaturan clip</summary>
-        <div class="grid">
-          <label>Jumlah clip maksimal <input type="number" name="max_clips" min="1" max="15"></label>
-          <label>Skor AI minimum (0-100) <input type="number" name="min_score" min="0" max="100"></label>
-          <label>Durasi minimum (detik) <input type="number" name="min_sec" min="10" max="170"></label>
-          <label>Durasi maksimum (detik) <input type="number" name="max_sec" min="20" max="173"></label>
-          <label class="wide">Bahasa judul &amp; caption
-            <select name="language"><option value="auto">Ikuti video</option><option value="id">Indonesia</option><option value="en">English</option></select>
-          </label>
-          <label class="check"><input type="checkbox" name="use_chat"> Pakai live chat untuk mencari momen paling ramai</label>
-          <label class="check"><input type="checkbox" name="use_audio"> Deteksi teriakan &amp; momen heboh dari audio</label>
-          <label class="check"><input type="checkbox" name="ai_editor"> Editor AI: buang momen yang kurang menarik (lebih ketat)</label>
-          <label class="check"><input type="checkbox" name="review"> Pilih sendiri dulu sebelum render</label>
-          <label class="wide">Instruksi tambahan untuk AI (opsional)
-            <textarea name="instructions" maxlength="500" placeholder="mis. pilih momen lucu saja, hindari bagian baca donasi"></textarea>
-          </label>
+    </section>
 
-          <h2>Tampilan video</h2>
-          <label class="wide">Mode crop
-            <select name="crop">
-              <option value="auto">Otomatis (pilih sesuai isi video)</option>
-              <option value="stack">Gaming: facecam di atas, layar game utuh di bawah</option>
-              <option value="face">Ikuti wajah</option>
-              <option value="center">Potong tengah</option>
-              <option value="fit">Video utuh + latar blur</option>
-            </select>
-          </label>
-          <label class="check"><input type="checkbox" name="title_overlay"> Tampilkan teks hook di atas video</label>
-          <label class="check"><input type="checkbox" name="teaser"> Teaser: buka clip dengan 1–4 detik paling heboh, lalu putar dari awal</label>
-          <label class="check"><input type="checkbox" name="cut_silence"> Potong jeda hening (suara game yang keras tidak dipotong)</label>
-
-          <h2>Subtitle</h2>
-          <label class="check"><input type="checkbox" name="subtitles"> Tampilkan subtitle</label>
-          <label class="check"><input type="checkbox" name="sub_ai_fix"> Rapikan ejaan &amp; tanda baca dengan AI</label>
-          <label class="wide">Ukuran huruf: <output id="size-out" class="num"></output> <input type="range" name="sub_size" min="40" max="140" step="2"></label>
-          <label>Warna kata yang diucapkan <input type="color" name="sub_color"></label>
-          <label>Kata per baris <input type="number" name="sub_words" min="1" max="6"></label>
-          <label class="wide">Posisi
-            <select name="sub_position"><option value="bottom">Bawah</option><option value="middle">Tengah</option><option value="top">Atas</option></select>
-          </label>
-          <label class="check"><input type="checkbox" name="sub_upper"> HURUF BESAR</label>
-
-          <h2 id="drive-head" hidden>Penyimpanan</h2>
-          <label class="check" id="drive-row" hidden><input type="checkbox" name="upload_drive"> Upload ke Google Drive (file di server langsung dihapus setelah upload)</label>
+    <section id="hist" class="view" hidden>
+      <div>
+        <div class="bhead histhead">
+          <h2>Riwayat</h2><span>Semua job, terbaru di atas</span>
         </div>
-      </details>
-      <p id="setsum" class="num"></p>
-    </form>
-
-    <section class="job" id="jobbox" hidden>
-      <p id="jobhead"></p>
-      <p id="jobdate"></p>
-      <div id="status" role="status"></div>
-      <p id="timing" class="num" hidden></p>
-      <div class="track" id="track" hidden><b></b></div>
-      <ol id="stages" hidden></ol>
-      <div id="jobactions"></div>
-    </section>
-  </aside>
-
-  <div class="work">
-    <div id="review"></div>
-    <section>
-      <div class="bhead"><h2>Binder tim</h2><span id="binder-note"></span></div>
-      <div class="sleeve" id="clips"></div>
-    </section>
-  </div>
-</main>
-
-<main id="hist" hidden>
-  <section style="grid-column:1/-1">
-    <div class="bhead histhead"><h2>Riwayat</h2><span>Semua job, terbaru di atas</span></div>
-    <div id="joblist"></div>
-  </section>
-</main>
-
-<main id="conf" hidden>
-  <div class="confwrap">
-    <div class="bhead histhead"><h2>Pengaturan</h2><span>Tampilan hanya untuk browser ini. Sisanya berlaku untuk seluruh tim di server ini.</span></div>
-
-    <section class="panel">
-      <h2>Tampilan</h2>
-      <div class="seg" role="radiogroup" aria-label="Tema">
-        <label><input type="radio" name="theme" value=""> Ikuti sistem</label>
-        <label><input type="radio" name="theme" value="dark"> Gelap</label>
-        <label><input type="radio" name="theme" value="light"> Terang</label>
+        <div id="joblist"></div>
       </div>
     </section>
 
-    <form id="cfg" class="panel">
-      <div class="grid">
-        <h2>API Claude</h2>
-        <label class="wide">API key <input type="password" name="anthropic_api_key" autocomplete="off" spellcheck="false"></label>
-        <p class="hint wide" id="key-hint"></p>
-        <label class="wide">Alamat server API (kosongkan kalau memakai API resmi Anthropic) <input type="url" name="anthropic_base_url" spellcheck="false"></label>
-        <label class="wide">Model Claude <input name="claude_model" spellcheck="false"></label>
-
-        <h2>Google Drive</h2>
-        <label class="wide">Folder Google Drive (nama-remote:folder, mis. gdrive:Clipper) <input name="drive_remote" spellcheck="false"></label>
-
-        <h2>Penyimpanan</h2>
-        <label>Simpan video di server (hari) <input type="number" name="keep_days" min="0.5" max="60" step="0.5"></label>
-
-        <h2>Pantau channel</h2>
-        <p class="hint wide">Saat stream baru di channel ini selesai, Clipper menunggu sekitar 3 jam sampai caption YouTube siap, lalu AI memilih momennya dan job berhenti di "Menunggu pilihanmu". Stream yang sudah ada sebelum channel ditambahkan tidak diproses.</p>
-        <label class="wide">Channel YouTube (satu link per baris, maks 10) <textarea name="watch_channels" rows="3" spellcheck="false" placeholder="https://www.youtube.com/@namachannel"></textarea></label>
-        <label>Cek setiap (menit) <input type="number" name="watch_minutes" min="10" max="1440"></label>
-        <p class="hint wide" id="watch-hint"></p>
-      </div>
-      <div class="cfgacts">
-        <button class="btn primary" id="cfg-save">Simpan untuk seluruh tim</button>
-        <button type="button" class="btn" id="key-del" hidden>Hapus API key tersimpan</button>
-        <span class="hint" id="cfg-msg" role="status"></span>
-      </div>
-    </form>
-
-    <section class="panel">
-      <h2>Cookies YouTube</h2>
-      <p class="hint">Dipakai kalau YouTube memblokir server ("Sign in to confirm you're not a bot"), atau untuk video khusus member atau yang dibatasi umur. Ekspor cookies.txt (format Netscape) dari browser yang sudah login YouTube, misalnya dengan ekstensi "Get cookies.txt LOCALLY".</p>
-      <p class="hint" id="cookie-hint" style="margin-top:8px"></p>
-      <div class="cfgacts">
-        <button type="button" class="btn" onclick="document.getElementById('cookie-file').click()">Upload cookies.txt</button>
-        <input type="file" id="cookie-file" accept=".txt,text/plain" hidden>
-        <button type="button" class="btn" id="cookie-del" hidden>Hapus cookies</button>
-      </div>
-    </section>
-  </div>
-</main>
-
-<p id="announce" class="sr" aria-live="polite"></p>
-<script>
-const $ = s => document.querySelector(s);
-const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const fmt = s => new Date(s * 1000).toISOString().substr(11, 8);
-const parseTime = s => /^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(String(s).trim())
-  ? String(s).trim().split(":").reduce((acc, p) => acc * 60 + Number(p), 0) : NaN;
-const fmtDate = s => s ? new Date(s).toLocaleString("id-ID", {dateStyle: "medium", timeStyle: "short"}) : "";
-const LABEL = {queued: "Antre", captions: "Membaca caption", transcribing: "Transkripsi", chat: "Membaca live chat",
-  audio: "Menganalisis audio",
-  picking: "AI memilih momen", review: "Menunggu pilihanmu", downloading: "Mengunduh", subtitle: "Subtitle",
-  rendering: "Render", uploading: "Upload ke Drive", done: "Selesai", error: "Gagal", cancelled: "Dibatalkan"};
-// the job's journey; the current stage is the only thing drawn in the reserved run colour
-const STAGES = [["Ambil video + caption", ["queued", "captions", "transcribing"]], ["Analisis audio & live chat", ["audio", "chat"]],
-  ["AI memilih momen", ["picking"]], ["Pilih momen", ["review"]], ["Render clip", ["downloading", "subtitle", "rendering"]],
-  ["Upload ke Google Drive", ["uploading"]]];
-const THUMB = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${d ? ' style="transform:rotate(180deg)"' : ""}><path d="M7 10v11H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h3Zm0 0 4-7a2.5 2.5 0 0 1 2.5 2.5V9h5.2a2 2 0 0 1 2 2.3l-1.3 7.5a2 2 0 0 1-2 1.7H7"/></svg>`;
-// rarity is ranked within the job: AI scores bunch together (often all 70), so fixed cut-offs paint every card alike
-const COPY = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"/></svg>Salin caption`;
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
-function rarity(score, job) {
-  const pool = (job.candidates?.length ? job.candidates : job.clips || []).map(c => +c.score).filter(n => !isNaN(n)).sort((a, b) => a - b);
-  const top = pool[pool.length - 1], mid = pool[Math.floor((pool.length - 1) / 2)];
-  return score >= top ? ["super", `Skor tertinggi di job ini (${score})`]
-    : score > mid ? ["rare", `Di atas rata-rata job ini (${score})`] : ["common", `Skor biasa untuk job ini (${score})`];
-}
-const form = $("#f");
-const flash = {};  // one-shot card notes that must survive the card's redraw
-let timer, currentId = null, cards = [], reviewKey = "", statusKey = "", histKey = "", driveReady = false, cfgVersion = null;
-
-function fill(s) {
-  for (const el of form.elements)
-    if (el.name in s) el.type === "checkbox" ? (el.checked = s[el.name]) : (el.value = s[el.name]);
-  $("#size-out").textContent = form.elements.sub_size.value;
-  summarize();
-}
-function summarize() {  // the current settings at a glance, without opening the panel
-  const s = collect();
-  $("#setsum").textContent = [`${s.max_clips} clip`, `${s.min_sec}–${s.max_sec} dtk`, `skor min ${s.min_score}`,
-    s.teaser ? "teaser" : "tanpa teaser", s.cut_silence ? "potong jeda" : "", s.review ? "pilih sendiri" : "",
-    s.subtitles ? "subtitle" : "tanpa subtitle"].filter(Boolean).join(" · ");
-}
-form.addEventListener("input", summarize);
-function collect() {
-  const s = {};
-  for (const el of form.elements) {
-    if (!el.name || el.name === "url") continue;
-    s[el.name] = el.type === "checkbox" ? el.checked : ["number", "range"].includes(el.type) ? +el.value : el.value;
-  }
-  return s;
-}
-// paste in one tap (phones especially); hidden where the browser can't read the clipboard
-if (navigator.clipboard?.readText) {
-  $("#paste").hidden = false;
-  $("#paste").onclick = async () => {
-    try { form.elements.url.value = (await navigator.clipboard.readText()).trim(); form.elements.url.focus(); say($("#go"), ""); }
-    catch { say($("#go"), "Browser tidak mengizinkan membaca clipboard. Tempel manual dengan Ctrl+V atau tahan lalu Tempel."); }
-  };
-}
-form.elements.sub_size.oninput = e => $("#size-out").textContent = e.target.value;
-
-async function loadSettings(fillForm = false) {
-  const s = await (await fetch("/api/settings")).json();
-  if (fillForm) fill(s);
-  driveReady = s.drive === "ready";
-  $("#drive-row").hidden = $("#drive-head").hidden = !driveReady;
-  $("#storage").textContent = s.drive === "ready"
-    ? `Clip disimpan di Google Drive (${s.drive_remote}). File di server langsung dihapus setelah upload.`
-    : `Clip disimpan di server dan videonya dihapus otomatis setelah ${s.keep_days} hari. ` +
-      (s.drive === "setup" ? "Google Drive belum terhubung: jalankan rclone config (lihat README)." : "Hubungkan Google Drive supaya disk tidak penuh (lihat README).");
-}
-
-function emptyBinder() {
-  document.body.classList.remove("has-clips");
-  $("#clips").innerHTML = `<div class="empty"><div class="ghosts" aria-hidden="true"><i></i><i></i><i></i></div><b>Binder masih kosong</b>
-    <ol class="howto">
-      <li><b>1</b><span>Tempel link livestream YouTube yang sudah selesai, lalu klik <strong>Buat clip</strong>.</span></li>
-      <li><b>2</b><span>AI mencari momen terbaik dari caption, live chat, dan audio. Biasanya beberapa menit.</span></li>
-      <li><b>3</b><span>Clip masuk ke sini sebagai kartu: salin caption, unduh atau buka di Drive, lalu upload.</span></li>
-    </ol></div>`;
-  $("#binder-note").textContent = "";
-}
-
-function view(name) {
-  for (const v of ["create", "hist", "conf"]) {
-    $("#" + v).hidden = name !== v;
-    $("#nav-" + v).setAttribute("aria-pressed", name === v);
-  }
-}
-// The URL hash decides what is shown (#riwayat, #pengaturan, #<job id>, or empty), so back/forward and reloads work.
-function route() {
-  clearTimeout(timer);
-  const h = location.hash.slice(1);
-  if (h === "riwayat") { view("hist"); loadHistory(); }
-  else if (h === "pengaturan") { view("conf"); loadConfig(); }
-  else if (!h && currentId) location.replace("#" + currentId);  // Back from a job: keep it live (polling, buttons)
-  else { view("create"); if (/^[0-9a-f]{12}$/.test(h)) poll(h); }
-}
-const go = hash => location.hash.slice(1) === hash ? route() : (location.hash = hash);
-window.onhashchange = route;
-$("#nav-create").onclick = () => go(currentId || "");
-$("#nav-hist").onclick = () => go("riwayat");
-$("#nav-conf").onclick = () => go("pengaturan");
-
-// theme: per browser, so each teammate picks their own
-const themeNow = () => { try { return localStorage.getItem("theme") || ""; } catch { return ""; } };
-document.querySelectorAll("input[name=theme]").forEach(r => {
-  r.checked = r.value === themeNow();
-  r.onchange = () => {
-    if (r.value) document.documentElement.dataset.theme = r.value; else delete document.documentElement.dataset.theme;
-    try { r.value ? localStorage.setItem("theme", r.value) : localStorage.removeItem("theme"); } catch {}
-  };
-});
-
-// server settings: shared by the whole team
-const cfgForm = $("#cfg");
-const CFG_FIELDS = {anthropic_base_url: "API resmi Anthropic", claude_model: "claude-opus-5-5", drive_remote: "tidak memakai Google Drive", keep_days: "3"};
-function fillConfig(c) {
-  cfgVersion = c.version ?? null;
-  const f = cfgForm.elements;
-  for (const [k, dflt] of Object.entries(CFG_FIELDS)) {
-    f[k].value = c[k] ?? "";
-    f[k].placeholder = c.env[k] ? `Dari .env: ${c.env[k]}` : `Bawaan: ${dflt}`;
-  }
-  f.watch_channels.value = c.watch_channels.join("\n");
-  f.watch_minutes.value = c.watch_minutes;
-  f.anthropic_api_key.value = "";
-  f.anthropic_api_key.placeholder = c.api_key ? "Kosongkan kalau tidak mau mengganti" : "Tempel API key di sini";
-  $("#key-hint").textContent = c.api_key ? `Tersimpan (${c.api_key}), dari ${c.api_key_from === "pengaturan" ? "halaman ini" : "file .env"}. Kunci tidak pernah dikirim balik ke browser.`
-    : "Belum ada API key. Tanpa ini AI tidak bisa memilih momen.";
-  $("#key-hint").classList.toggle("bad", !c.api_key);
-  $("#key-del").hidden = c.api_key_from !== "pengaturan";
-  const errs = Object.entries(c.watch_errors);
-  $("#watch-hint").textContent = !c.watch_channels.length ? "" : [
-    c.watch_last ? `Terakhir dicek ${fmtDate(c.watch_last)}.` : "Belum pernah dicek.",
-    c.watch_pending ? `${c.watch_pending} stream selesai sedang menunggu caption.` : "",
-    ...errs.map(([ch, e]) => `${ch}: ${e}`)].filter(Boolean).join(" ");
-  $("#watch-hint").classList.toggle("bad", errs.length > 0);
-  $("#cookie-hint").textContent = c.cookies === "upload" ? "Memakai cookies.txt yang diupload di sini."
-    : c.cookies === ".env" ? "Memakai cookies.txt dari COOKIES_FILE di .env." : "Belum ada cookies.txt.";
-  $("#cookie-del").hidden = c.cookies !== "upload";
-}
-async function loadConfig() {
-  try { const r = await fetch("/api/config"); if (!r.ok) throw 0; fillConfig(await r.json()); $("#cfg-msg").textContent = ""; }
-  catch { $("#cfg-msg").textContent = "Gagal memuat pengaturan server."; }
-}
-async function sendConfig(body, done) {
-  try {
-    fillConfig(await post("/api/config", body));
-    $("#cfg-msg").textContent = done;
-    say($("#cfg .cfgacts"), "");
-    loadSettings().catch(() => {});  // the Drive folder decides the storage note on the form
-  } catch (err) { $("#cfg-msg").textContent = ""; say($("#cfg .cfgacts"), err.message); }
-}
-function cfgBody() {  // the API key is sent only when typed: empty means "keep the saved one"
-  const f = cfgForm.elements;
-  const body = {anthropic_base_url: f.anthropic_base_url.value.trim(), claude_model: f.claude_model.value.trim(),
-    drive_remote: f.drive_remote.value.trim(), keep_days: f.keep_days.value ? +f.keep_days.value : null,
-    watch_minutes: +f.watch_minutes.value || 30, watch_channels: f.watch_channels.value.split("\n").map(s => s.trim()).filter(Boolean)};
-  if (f.anthropic_api_key.value.trim()) body.anthropic_api_key = f.anthropic_api_key.value.trim();
-  if (cfgVersion !== null) body.version = cfgVersion;
-  return body;
-}
-cfgForm.onsubmit = async e => {
-  e.preventDefault();
-  $("#cfg-save").disabled = true;
-  await sendConfig(cfgBody(), "Tersimpan.");
-  $("#cfg-save").disabled = false;
-};
-$("#key-del").onclick = () => confirm("Hapus API key yang disimpan di halaman ini? Kalau .env punya API key, itu yang dipakai.")
-  && sendConfig({...cfgBody(), anthropic_api_key: ""}, "API key dihapus.");
-$("#cookie-file").onchange = async e => {
-  const file = e.target.files[0];
-  e.target.value = "";
-  if (!file) return;
-  const acts = $("#cookie-del").parentElement;
-  try {
-    fillConfig(await api("/api/cookies", {method: "PUT", body: file}));
-    say(acts, "cookies.txt tersimpan dan langsung dipakai.", false);
-  } catch (err) { say(acts, err.message); }
-};
-$("#cookie-del").onclick = async () => {
-  if (!confirm("Hapus cookies.txt yang diupload?")) return;
-  const acts = $("#cookie-del").parentElement;
-  try {
-    fillConfig(await api("/api/cookies", {method: "DELETE"}));
-    say(acts, "cookies.txt dihapus.", false);
-  } catch (err) { say(acts, err.message); }
-};
-
-function errorText(detail) {
-  return Array.isArray(detail) ? detail.map(d => d.msg.replace(/^Value error, /, "")).join("\n") : detail;
-}
-// inline message right after `after` (an error is red and announced; "" clears it)
-function say(after, text, bad = true) {
-  let m = after.nextElementSibling;
-  if (!m || !m.classList.contains("say")) {
-    if (!text) return;
-    m = document.createElement("p");
-    m.className = "say";
-    after.after(m);
-  }
-  m.classList.toggle("bad", bad);
-  m.setAttribute("role", bad ? "alert" : "status");
-  m.textContent = text;
-  m.hidden = !text;
-}
-const announce = text => { $("#announce").textContent = ""; setTimeout(() => $("#announce").textContent = text, 50); };
-async function send(url, init) {  // fetch, with a message the team can act on when the server can't be reached
-  try { return await fetch(url, init); }
-  catch { throw new Error("Server tidak bisa dihubungi. Cek koneksi internet atau apakah Clipper masih berjalan, lalu coba lagi."); }
-}
-async function api(url, init) {
-  const r = await send(url, init);
-  const data = await r.json().catch(() => ({detail: `Server error (HTTP ${r.status})`}));  // e.g. a proxy's 502 page
-  if (!r.ok) throw new Error(errorText(data.detail));
-  return data;
-}
-const post = (url, body) => api(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
-
-form.onsubmit = async e => {
-  e.preventDefault();
-  $("#go").disabled = true;
-  try {
-    const job = await post("/api/jobs", {url: form.elements.url.value, settings: collect()});
-    say($("#go"), "");
-    go(job.id);
-    refreshCount();
-  } catch (err) {
-    say($("#go"), err.message);  // under the button, not in #status: polling another job would overwrite it
-  } finally { $("#go").disabled = false; }
-};
-
-function clipCard(job, c, n) {
-  const id = job.id;
-  const el = document.createElement("div");
-  el.className = "pocket";
-  const src = `/api/jobs/${id}/${c.file}`;
-  const thumb = c.thumb ? `/api/jobs/${id}/${c.thumb}` : "";
-  const driveUrl = /^https:\/\//.test(c.drive_url || "") ? c.drive_url : "";
-  const media = c.local ? `<video class="art" controls preload="none" src="${src}" poster="${thumb}"></video>`
-    : c.drive_id ? `<button type="button" class="art poster" style="background-image:url('${thumb}')" aria-label="Putar preview: ${esc(c.title)}"><svg viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="27" style="fill:var(--art-scrim)" stroke="currentColor" stroke-width="1.5"/><path d="M23 18l15 10-15 10z" fill="currentColor"/></svg></button>`
-    : c.drive_path ? `<div class="art gone" style="background-image:linear-gradient(#000b,#000b),url('${thumb}')" title="${esc(c.drive_path)}">Ada di Google Drive, tanpa link berbagi</div>`
-    : `<div class="art gone" style="background-image:linear-gradient(#000b,#000b),url('${thumb}')">Video sudah dihapus dari server</div>`;
-  const [tier, tierName] = rarity(c.score, job);
-  if (tier === "super") el.classList.add("best");
-  const dur = c.duration || (c.end_seconds - c.start_seconds);
-  const max = (job.settings && job.settings.max_sec) || 60;
-  const note = [`${fmt(c.start_seconds)}–${fmt(c.end_seconds)}`, c.pauses_cut >= 1 ? `${Math.round(c.pauses_cut)} dtk jeda dipotong` : ""].filter(Boolean).join(" · ");
-  el.innerHTML = `<div class="card">
-    ${media}
-    <div class="name"><h3 title="${esc(c.title)}">${esc(c.title)}</h3><span class="pip ${tier}" role="img" aria-label="${tierName}" title="${tierName}"></span></div>
-    <div class="stats">
-      <div class="row3 num"><div><div class="k">SKOR</div><div class="v">${esc(c.score)}</div></div><div><div class="k">DURASI</div><div class="v">${Math.round(dur)} dtk</div></div><div><div class="k">TEASER</div><div class="v">${c.teaser ? "Ada" : "Tidak"}</div></div></div>
-      <div class="bar" title="${Math.round(dur)} dari maks ${max} dtk"><b style="width:${Math.min(100, dur / max * 100).toFixed(1)}%"></b></div>
-      <div class="note num">${note}</div>
-    </div>
-    ${c.drive_error ? `<p class="err">Upload Drive gagal: ${esc(c.drive_error)}</p>` : ""}
-    <div class="acts">
-      <div class="get">
-        <button type="button" class="btn copy">${COPY}</button>
-        ${driveUrl ? `<a class="btn" href="${esc(driveUrl)}" target="_blank" rel="noopener">Buka di Drive</a>` : ""}
-        ${c.local ? `<a class="btn" href="${src}" download>Download</a>` : ""}
-      </div>
-      <div class="rates">
-        <span class="rlabel">Nilai untuk AI</span>
-        <button type="button" class="btn rate" data-r="1" aria-label="Bagus, buat yang seperti ini lagi" title="Bagus, buat yang seperti ini lagi">${THUMB(false)}</button>
-        <button type="button" class="btn rate" data-r="-1" aria-label="Kurang bagus, hindari yang seperti ini" title="Kurang bagus, hindari yang seperti ini">${THUMB(true)}</button>
-      </div>
-    </div>
-    <div class="more">
-      ${c.hook_text && c.hook_text !== c.title ? `<p class="hookline">Teks di video: <b>${esc(c.hook_text)}</b></p>` : ""}
-      <p class="reason">${esc(c.reason)}</p>
-      <button type="button" class="linkbtn edit-txt">Ubah judul &amp; caption</button>
-    </div></div>`;
-  const poster = el.querySelector(".poster");  // Drive previews load only on tap: lighter on a phone
-  if (poster) poster.onclick = () => {
-    const f = Object.assign(document.createElement("iframe"), {allow: "autoplay", title: c.title,
-      src: `https://drive.google.com/file/d/${encodeURIComponent(c.drive_id)}/preview?autoplay=1`});
-    const frame = Object.assign(document.createElement("div"), {className: "art frame"});
-    frame.append(f);
-    poster.replaceWith(frame);
-    new ResizeObserver(() => frame.style.setProperty("--k", frame.clientWidth / 360)).observe(frame);
-    f.focus();  // keyboard users keep their place
-  };
-  const caption = c.post_text || `${c.caption}\n\n${c.hashtags.map(h => "#" + h).join(" ")}`;
-  if (flash[`${id}/${n}`]) { say(el.querySelector(".acts"), flash[`${id}/${n}`], false); delete flash[`${id}/${n}`]; }
-  const editBtn = el.querySelector(".edit-txt");
-  editBtn.onclick = () => {  // the hook is burned into the video, so only the title and post text can change here
-    const box = document.createElement("div");
-    box.className = "editbox";
-    box.innerHTML = `<label>Judul <input maxlength="150"></label>
-      <label>Caption untuk diposting <textarea rows="6" maxlength="4000"></textarea></label>
-      <div class="row"><button type="button" class="btn primary">Simpan</button><button type="button" class="btn">Batal</button></div>`;
-    const [title, text] = [box.querySelector("input"), box.querySelector("textarea")];
-    title.value = c.title; text.value = caption;
-    const [save, back] = box.querySelectorAll("button");
-    back.onclick = () => { box.replaceWith(editBtn); editBtn.focus(); };
-    save.onclick = async () => {
-      save.disabled = true;
-      try {
-        const r = await post(`/api/jobs/${id}/clips/${n}/text`, {title: title.value.trim(), post_text: text.value.trim()});
-        flash[`${id}/${n}`] = (c.drive_id || c.drive_path) && r.drive_txt !== true
-          ? "Tersimpan di Clipper, tapi file caption .txt di Google Drive tidak ikut diperbarui." : "Judul dan caption tersimpan.";
-        cards[n].sig = "";  // redraw even when nothing changed (the editor closes, the note shows now)
-        poll(id);
-      } catch (err) { say(box.querySelector(".row"), err.message); save.disabled = false; }
-    };
-    editBtn.replaceWith(box);
-    title.focus();
-  };
-  el.querySelector(".copy").onclick = async ev => {
-    const b = ev.currentTarget;
-    try {
-      await navigator.clipboard.writeText(caption);
-      b.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Tersalin`;
-      b.classList.add("done");
-      announce("Caption disalin");
-      setTimeout(() => { b.innerHTML = COPY; b.classList.remove("done"); }, 2000);
-    } catch {  // plain-http address or a denied permission: hand over the text, already selected
-      const acts = el.querySelector(".acts");
-      if (!el.querySelector(".manual")) {
-        const ta = Object.assign(document.createElement("textarea"), {className: "manual", readOnly: true, value: caption});
-        ta.setAttribute("aria-label", "Caption untuk disalin manual");
-        acts.after(ta);
-      }
-      say(acts, "Browser memblokir salin otomatis. Teksnya sudah dipilih di bawah: tekan Ctrl+C, atau tahan lalu pilih Salin.");
-      el.querySelector(".manual").focus();
-      el.querySelector(".manual").select();
-    }
-  };
-  el.querySelectorAll(".rate").forEach(b => {
-    const sync = r => el.querySelectorAll(".rate").forEach(x => { x.classList.toggle("on", r === +x.dataset.r); x.setAttribute("aria-pressed", r === +x.dataset.r); });
-    sync(c.rating);
-    b.onclick = async () => {
-      const rating = c.rating === +b.dataset.r ? 0 : +b.dataset.r;  // click again to clear
-      try {
-        await post(`/api/jobs/${id}/clips/${n}/rate`, {rating}); c.rating = rating; sync(rating); say(el.querySelector(".acts"), "");
-        if (rating)  // the thumb answers the tap (a gentle fade when the OS asks for less motion)
-          b.querySelector("svg").animate(calm.matches ? [{opacity: 1}, {opacity: .3}, {opacity: 1}]
-            : [{transform: "scale(1)"}, {transform: "scale(1.35) rotate(-8deg)"}, {transform: "scale(1)"}], {duration: 360, easing: "cubic-bezier(.16,1,.3,1)"});
-      }
-      catch (err) { say(el.querySelector(".acts"), err.message); }
-    };
-  });
-  return el;
-}
-
-function jobActions(job) {
-  const box = $("#jobactions");
-  box.innerHTML = "";
-  const btn = (label, onclick) => {
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "btn"; b.textContent = label; box.append(b);
-    b.onclick = async () => { b.disabled = true; try { await onclick(); } finally { b.disabled = false; } };  // no double requests
-  };
-  if (!job.idle) {
-    btn("Batalkan", async () => { try { await post(`/api/jobs/${job.id}/cancel`); poll(job.id); } catch (err) { say(box, err.message); } });
-  } else {
-    if (driveReady && (job.clips || []).some(c => c.local && !c.drive_id && !c.drive_path))
-      btn("Pindahkan ke Google Drive", async () => { try { await post(`/api/jobs/${job.id}/upload`); poll(job.id); } catch (err) { say(box, err.message); } });
-    btn("Jalankan ulang dengan pengaturan ini", () => {
-      fill(job.settings || {});
-      form.elements.url.value = job.url;
-      form.querySelector("details").open = true;
-      form.scrollIntoView({behavior: "smooth"});
-      $("#status").className = ""; statusKey = "";  // reopening the job must redraw its real status
-      $("#status").textContent = "Pengaturan job ini sudah dimuat. Ubah kalau perlu, lalu klik Buat clip.";
-    });
-  }
-}
-
-function stagesView(job) {
-  const running = !job.idle || job.status === "review";
-  $("#stages").hidden = $("#track").hidden = !running;
-  if (!running) return;
-  const shown = STAGES.filter(([, ss]) => !ss.includes("review") || job.settings?.review || job.status === "review");
-  // a re-render or upload waiting for the lock is past the analysis, not back at the start
-  const status = {render: "downloading", upload: "uploading"}[job.queued_for] || job.status;
-  const idx = shown.findIndex(([, ss]) => ss.includes(status));
-  $("#stages").innerHTML = shown.map(([label, ss], i) => {
-    const cls = i < idx ? "ok" : i === idx ? (job.status === "review" ? "wait" : "now") : "";
-    return `<li class="${cls}"${i === idx ? ' aria-current="step"' : ""}><span class="dot"></span>${esc(label)}</li>`;
-  }).join("");
-  $("#track b").style.width = `${Math.max(4, (idx + (job.status === "review" ? 1 : 0.5)) / shown.length * 100)}%`;
-}
-
-function reviewPanel(job) {
-  const box = $("#review");
-  const cands = job.candidates || [];
-  if (!cands.length || !job.idle) { box.innerHTML = ""; return; }  // failed renders can be retried
-  const inReview = job.status === "review";
-  const made = new Set((job.clips || []).map(c => c.candidate));
-  const left = cands.filter((c, i) => !made.has(i)).length;
-  if (job.status === "done" && !left) { box.innerHTML = ""; return; }  // every candidate is already a card
-  const title = inReview ? `Pilih clip yang mau dibuat <span class="num">(${cands.length})</span>`
-    : job.status === "done" ? `Kandidat yang belum dibuat <span class="num">(${left} dari ${cands.length})</span>`
-    : `Render ulang dari kandidat <span class="num">(${left} belum dibuat)</span>`;
-  const s = job.settings || {};
-  const preselect = job.editor_rejected ? new Set() : new Set(cands.map((c, i) => [c, i]).filter(([c]) => c.score >= (s.min_score ?? 0))
-    .sort((a, b) => b[0].score - a[0].score).slice(0, s.max_clips || 5).map(([, i]) => i));
-  box.innerHTML = `<details ${inReview ? "open" : ""}>
-    <summary>${title}</summary>
-    ${job.proposed > cands.length ? `<p class="muted">Editor AI menyimpan ${cands.length} dari ${job.proposed} momen yang diusulkan; sisanya dinilai kurang menarik.</p>` : ""}
-    <p class="muted">Centang momen yang mau dibuat. Waktu mulai/selesai bisa diubah (format jam:menit:detik); klik Preview untuk menonton bagian itu di YouTube.</p>
-    <div class="cands"></div>
-    <button type="button" class="btn primary" id="render-btn">Render clip yang dicentang</button>
-  </details>`;
-  const list = box.querySelector(".cands");
-  cands.forEach((c, i) => {
-    const row = document.createElement("div");
-    row.className = "cand";
-    const [tier, tierName] = rarity(c.score, job);
-    row.innerHTML = `<label class="check"><input type="checkbox" ${inReview && preselect.has(i) ? "checked" : ""}>
-        <span><span class="ctitle">${esc(c.title)}</span><span class="cmeta num"><span class="pip ${tier}" role="img" aria-label="${tierName}" title="${tierName}"></span>skor ${esc(c.score)}</span>
-        ${made.has(i) ? ' <span class="rendered">sudah dibuat</span>' : ""}</span></label>
-      <p>${esc(c.reason)}</p>
-      <div class="times">
-        <label>Mulai <input class="t-start" value="${fmt(c.start_seconds)}"></label>
-        <label>Selesai <input class="t-end" value="${fmt(c.end_seconds)}"></label>
-        <button type="button" class="btn prev">Preview</button>
-      </div>
-      <details class="edit"><summary>Ubah judul, teks di video &amp; caption</summary><div>
-        <label>Judul <input class="e-title" maxlength="150"></label>
-        <label>Teks di video (hook, 3–7 kata) <input class="e-hook" maxlength="80"></label>
-        <label>Caption <textarea class="e-cap" maxlength="2200" rows="3"></textarea></label>
-      </div></details>
-      <div class="pv"></div>`;
-    row.querySelector(".e-title").value = c.title || "";  // .value, not markup: no escaping to get wrong
-    row.querySelector(".e-hook").value = c.hook_text || "";
-    row.querySelector(".e-cap").value = c.caption || "";
-    row.querySelector(".prev").onclick = () => {
-      const a = Math.floor(parseTime(row.querySelector(".t-start").value)), b = Math.ceil(parseTime(row.querySelector(".t-end").value));
-      row.querySelector(".pv").innerHTML = job.video_id && !isNaN(a) && !isNaN(b)
-        ? `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(job.video_id)}?start=${a}&end=${b}&autoplay=1" allow="autoplay; encrypted-media" allowfullscreen title="Preview"></iframe>`
-        : `<p class="muted">Format waktu salah. Contoh: 0:12:30</p>`;
-    };
-    list.append(row);
-  });
-  box.querySelector("#render-btn").onclick = async ev => {
-    // only what the team changed: unchanged (or emptied) fields keep the AI's text, whatever its length
-    const text = (row, sel, was) => { const v = row.querySelector(sel).value.trim(); return v && v !== (was || "").trim() ? v : undefined; };
-    const picks = [...list.children].map((row, i) => row.querySelector("input[type=checkbox]").checked && {
-      index: i, start_seconds: parseTime(row.querySelector(".t-start").value), end_seconds: parseTime(row.querySelector(".t-end").value),
-      title: text(row, ".e-title", cands[i].title), hook_text: text(row, ".e-hook", cands[i].hook_text), caption: text(row, ".e-cap", cands[i].caption),
-    }).filter(Boolean);
-    const b = ev.currentTarget;
-    if (!picks.length) return say(b, "Centang minimal satu momen.");
-    if (picks.some(p => isNaN(p.start_seconds) || isNaN(p.end_seconds))) return say(b, "Format waktu salah. Contoh: 0:12:30");
-    b.disabled = true;  // a double click would get a false "not waiting for picks" error
-    try { await post(`/api/jobs/${job.id}/render`, {picks}); say(b, ""); poll(job.id); } catch (err) { say(b, err.message); }
-    finally { b.disabled = false; }
-  };
-}
-
-function show(job) {
-  if (job.id !== currentId) { currentId = job.id; cards = []; reviewKey = statusKey = ""; $("#clips").innerHTML = ""; }
-  $("#jobbox").hidden = false;
-  const tm = timing(job);  // outside the redraw key: it changes every poll, and plain text keeps focus intact
-  $("#timing").textContent = tm;
-  $("#timing").hidden = !tm;
-  // redraw the job box only on change: a rebuilt Batalkan button would lose keyboard focus every poll
-  const sk = JSON.stringify([job.status, job.message, job.error, job.title, driveReady, (job.clips || []).map(c => [c.local, c.drive_id, c.drive_path])]);
-  if (sk !== statusKey) {
-    statusKey = sk;
-    say($("#jobactions"), "");  // an action's error belongs to the state it failed in
-    const st = $("#status");
-    st.className = job.status === "error" ? "error" : job.idle ? "" : "run";
-    st.innerHTML = `<span class="stag">${esc(LABEL[job.status] || job.status)}</span>${esc(job.message || "")}` + (job.error ? "\n" + esc(job.error) : "");
-    $("#jobhead").innerHTML = job.title ? `<a href="${esc(job.url)}" target="_blank" rel="noopener">${esc(job.title)}</a>` : esc(job.url || "");
-    $("#jobdate").textContent = fmtDate(job.created);
-    stagesView(job);
-    jobActions(job);
-  }
-  const key = `${job.status}|${(job.candidates || []).length}|${(job.clips || []).length}`;
-  if (key !== reviewKey) {  // redraw only on change, so ticks and edits survive polling
-    reviewKey = key;
-    reviewPanel(job);
-    // picking is the task while reviewing; once clips exist, the binder leads and leftover candidates follow it
-    job.status === "review" ? $(".work").prepend($("#review")) : $(".work").append($("#review"));
-  }
-  const clips = job.clips || [];
-  if (!clips.length && !$("#clips .pocket")) emptyBinder();
-  else if (clips.length && $("#clips .empty")) $("#clips").innerHTML = "";
-  document.body.classList.toggle("has-clips", clips.length > 0);
-  $("#binder-note").innerHTML = clips.length ? `${clips.length} kartu · <span class="legend"><span class="pip super" aria-hidden="true"></span>skor tertinggi di job ini</span> · bar = durasi dari batas ${(job.settings && job.settings.max_sec) || 60} dtk` : "";
-  clips.forEach((c, i) => {  // redraw a card only when its clip changed (e.g. moved to Drive)
-    const sig = JSON.stringify([c.file, c.local, c.drive_id, c.drive_error, c.title, c.post_text]);
-    if (cards[i] && cards[i].sig === sig) return;
-    const el = clipCard(job, c, i);
-    if (cards[i]) el.classList.add("dealt");  // a changed card swaps in place
-    else {  // a card arriving is dealt once; showing the tab again must not replay it
-      el.style.setProperty("--i", Math.min(i, 6));
-      setTimeout(() => el.classList.add("dealt"), 2500);
-    }
-    cards[i] ? cards[i].el.replaceWith(el) : $("#clips").append(el);
-    cards[i] = {sig, el};
-  });
-}
-
-// elapsed time, and once a clip is done an estimate for the rest (average time per clip so far)
-const mins = s => { const m = Math.round(s / 60); return s < 60 ? "kurang dari 1 mnt" : m < 60 ? `${m} mnt` : `${Math.floor(m / 60)} j ${m % 60} mnt`; };  // round once, then split: never "60 mnt"
-function timing(job) {
-  if (!job.run_started || !job.server_now || job.idle || job.status === "queued") return "";
-  const r = job.render, parts = [`${mins(job.server_now - job.run_started)} berjalan`];
-  if (r && r.done > 0 && r.done < r.total) {
-    parts.push(`clip ${r.done}/${r.total} jadi`, `sisa ±${mins((job.server_now - r.since) / r.done * (r.total - r.done))}`);
-  }
-  return parts.join(" · ");
-}
-function forget() {  // drop the open job from the view (deleted, or a link to a job that no longer exists)
-  currentId = null; cards = []; reviewKey = statusKey = "";
-  $("#review").innerHTML = ""; $("#jobhead").textContent = $("#jobdate").textContent = ""; $("#status").textContent = "";
-  $("#jobactions").innerHTML = ""; say($("#jobactions"), "");
-  $("#stages").hidden = $("#track").hidden = $("#jobbox").hidden = $("#timing").hidden = true;
-  emptyBinder();
-}
-async function poll(id) {
-  clearTimeout(timer);
-  let job;
-  try {
-    const r = await fetch("/api/jobs/" + id);
-    if (r.status === 404) {  // a stale link: the previous job's buttons must not stay under this message
-      if (location.hash.slice(1) !== id) return;  // a late answer for a page the user already left
-      forget();
-      $("#jobbox").hidden = false; $("#status").className = "error"; $("#status").textContent = "Job tidak ditemukan. Mungkin sudah dihapus.";
-      return;
-    }
-    if (!r.ok) throw new Error(r.status);
-    job = await r.json();
-  } catch {  // network blip or busy server: keep checking instead of freezing the status
-    if (location.hash.slice(1) === id) { clearTimeout(timer); timer = setTimeout(() => poll(id), 5000); }
-    return;
-  }
-  if (location.hash.slice(1) !== id) return;  // user moved on while we were fetching
-  show(job);
-  if (!job.idle) { clearTimeout(timer); timer = setTimeout(() => poll(id), 3000); }
-}
-
-const BADGE = s => s === "done" ? "done" : s === "error" ? "error" : s === "review" ? "review" : s === "cancelled" ? "" : "run";
-async function loadHistory() {
-  clearTimeout(timer);
-  let jobs;
-  try {
-    const r = await fetch("/api/jobs");
-    if (!r.ok) throw new Error(r.status);
-    jobs = await r.json();
-  } catch {  // server restarting or the PC just woke up: try again instead of freezing the badges
-    if (location.hash === "#riwayat") { clearTimeout(timer); timer = setTimeout(loadHistory, 5000); }
-    return;
-  }
-  if (location.hash !== "#riwayat") return;  // user moved on while we were fetching
-  $("#count").textContent = jobs.length ? `(${jobs.length})` : "";
-  const list = $("#joblist");
-  const sig = JSON.stringify(jobs.map(j => [j.id, j.title, j.url, j.created, j.clips, j.source, j.status, j.idle, j.thumb]));
-  if (sig !== histKey) {
-    const again = !!list.querySelector(".jobrow");  // a poll refresh: rows were already on screen
-    histKey = sig;
-    list.innerHTML = jobs.length ? "" : `<div class="panel empty"><b>Belum ada job</b>Clip yang kamu buat akan tercatat di sini.</div>`;
-    for (const j of jobs) {
-      const running = !j.idle;
-      const row = document.createElement("div");
-      row.className = "jobrow";
-      if (again) row.style.animation = "none"; else row.style.setProperty("--i", Math.min(list.children.length, 8));
-      row.innerHTML = `${j.thumb ? `<img src="/api/jobs/${j.id}/${j.thumb}" alt="">` : `<div class="ph"></div>`}
-        <div class="info">
-          <b>${esc(j.title || j.url)}</b>
-          <span class="meta num">${esc(fmtDate(j.created))} · ${j.clips} clip${j.source === "watch" ? " · otomatis dari pantauan channel" : ""}</span>
-          <span class="badge ${BADGE(j.status)}">${esc(LABEL[j.status] || j.status)}</span>
+    <section id="conf" class="view" hidden>
+      <div class="confwrap">
+        <div class="bhead histhead">
+          <h2>Pengaturan</h2><span>Tampilan &amp; bahasa hanya untuk browser ini. Sisanya berlaku untuk seluruh tim di
+            server
+            ini.</span>
         </div>
-        <div class="acts2"><button type="button" class="btn open">Buka</button>
-        <button type="button" class="btn del" ${running ? "disabled" : ""}>Hapus</button></div>`;
-      row.querySelector(".open").onclick = () => go(j.id);
-      row.querySelector(".del").onclick = async () => {
-        if (!confirm("Hapus job ini beserta file-nya di server? File yang sudah ada di Google Drive tidak ikut terhapus.")) return;
-        try {
-          await api("/api/jobs/" + j.id, {method: "DELETE"});
-          if (j.id === currentId) forget();  // "Buat clip" must open a clean form, not the deleted job
-          loadHistory();
-        } catch (err) { say($("#hist .bhead"), err.message); }
-      };
-      list.append(row);
-    }
-  }
-  if (jobs.some(j => !j.idle)) { clearTimeout(timer); timer = setTimeout(loadHistory, 4000); }
-}
 
-function refreshCount() {
-  fetch("/api/jobs").then(r => r.json()).then(j => $("#count").textContent = j.length ? `(${j.length})` : "").catch(() => {});
-}
+        <section class="panel">
+          <h2>Tampilan</h2>
+          <div class="seg" role="radiogroup" aria-label="Tema">
+            <label><input type="radio" name="theme" value=""> Ikuti sistem</label>
+            <label><input type="radio" name="theme" value="dark"> Gelap</label>
+            <label><input type="radio" name="theme" value="light"> Terang</label>
+          </div>
+        </section>
 
-emptyBinder();
-loadSettings(true).catch(() => {}).finally(route);  // settings first: the job view needs to know whether Drive is ready
-refreshCount();
-</script>
+        <section class="panel">
+          <h2>Bahasa</h2>
+          <div class="seg" role="radiogroup" aria-label="Bahasa">
+            <label><input type="radio" name="ui_lang" value="id"> Bahasa Indonesia</label>
+            <label><input type="radio" name="ui_lang" value="en"> English</label>
+          </div>
+        </section>
+
+        <form id="cfg" class="panel" novalidate>
+          <div class="grid">
+            <h3>API Claude</h3>
+            <label class="wide">API key <input type="password" name="anthropic_api_key" autocomplete="off"
+                spellcheck="false"></label>
+            <p class="hint wide" id="key-hint"></p>
+            <label class="wide">Alamat server API (kosongkan kalau memakai API resmi Anthropic) <input type="url"
+                name="anthropic_base_url" spellcheck="false"></label>
+            <label class="wide">Model Claude <input name="claude_model" spellcheck="false"></label>
+
+            <h3>Google Drive</h3>
+            <label class="wide">Folder Google Drive (nama-remote:folder, mis. gdrive:Clipper) <input name="drive_remote"
+                spellcheck="false"></label>
+
+            <h3>Penyimpanan</h3>
+            <label>Simpan video di server (hari) <input type="number" name="keep_days" min="0.5" max="60"
+                step="0.5"></label>
+
+            <h3>Pantau channel</h3>
+            <p class="hint wide">Setelah stream baru selesai, Clipper menunggu sekitar 3 jam sampai caption YouTube siap,
+              lalu AI memilih momen dan berhenti di "Menunggu pilihanmu". Stream lama tidak ikut diproses.</p>
+            <label class="wide">Channel YouTube (satu link per baris, maks 10) <textarea name="watch_channels" rows="3"
+                spellcheck="false" placeholder="https://www.youtube.com/@namachannel"></textarea></label>
+            <label>Cek setiap (menit) <input type="number" name="watch_minutes" min="10" max="1440"></label>
+            <p class="hint wide" id="watch-hint"></p>
+          </div>
+          <div class="cfgacts">
+            <button class="btn primary" id="cfg-save">Simpan untuk seluruh tim</button>
+            <button type="button" class="btn" id="key-del" hidden>Hapus API key tersimpan</button>
+            <span class="hint" id="cfg-msg" role="status"></span>
+          </div>
+        </form>
+
+        <section class="panel">
+          <h2>Cookies YouTube</h2>
+          <p class="hint">Pakai ini kalau YouTube memblokir server ("Sign in to confirm you're not a bot"), atau untuk
+            video member dan batas umur. Ekspor cookies.txt dari browser yang sudah login YouTube (mis. ekstensi
+            "Get cookies.txt LOCALLY"), lalu upload di sini.</p>
+          <p class="hint" id="cookie-hint" style="margin-top:8px"></p>
+          <div class="cfgacts">
+            <button type="button" class="btn" onclick="document.getElementById('cookie-file').click()">Upload
+              cookies.txt</button>
+            <input type="file" id="cookie-file" accept=".txt,text/plain" hidden>
+            <button type="button" class="btn" id="cookie-del" hidden>Hapus cookies</button>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <p id="announce" class="sr" aria-live="polite"></p>
+  <script src="app.js" defer></script>
 </body>
+
 </html>
