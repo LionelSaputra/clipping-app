@@ -237,13 +237,13 @@ const $ = s => document.querySelector(s);
     document.documentElement.lang = uiLang;
     try { localStorage.setItem("lang", uiLang); } catch { }
     applyStaticLang();
-    reviewKey = statusKey = emptyKey = histKey = ""; cards = [];
+    reviewKey = statusKey = emptyKey = histKey = ""; cards = []; $("#clips").innerHTML = "";
+    if (!currentId) emptyBinder();
     summarize();
     loadSettings().catch(() => { });
-    if (location.hash === "#pengaturan") loadConfig();
+    if (location.hash === "#pengaturan") { if (!cfgDirty) loadConfig(); }
     else if (location.hash === "#riwayat") loadHistory();
     else if (currentId) poll(currentId);
-    else emptyBinder();
   }
   document.querySelectorAll("input[name=ui_lang]").forEach(r => {
     r.checked = r.value === uiLang;
@@ -343,6 +343,7 @@ const $ = s => document.querySelector(s);
     $("#cfg-save").disabled = false;
   };
   confirmBtn($("#key-del"), () => t("Ya, hapus API key", "Yes, remove API key"), () => sendConfig({ ...cfgBody(), anthropic_api_key: "" }, t("API key dihapus.", "API key removed.")));
+  $("#cookie-up").onclick = () => $("#cookie-file").click();
   $("#cookie-file").onchange = async e => {
     const file = e.target.files[0];
     e.target.value = "";

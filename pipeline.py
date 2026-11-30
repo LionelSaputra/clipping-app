@@ -46,22 +46,16 @@ from jobs import Cancelled, check_cancel, save, step  # noqa: E402
 
 import ai_select  # noqa: E402
 import framing  # noqa: E402
-from ai_select import (  # noqa: E402
-    Clip, ClipList, EDITOR_PROMPT, FIX_PROMPT, FixedWords, PROMPT, Review, Verdict,
-    apply_verdicts, ask, fix_words, pick_clips, taste, to_seconds,
-)
+from ai_select import Clip, ClipList, Review, Verdict, apply_verdicts, ask, fix_words, pick_clips, taste  # noqa: E402
 from framing import (  # noqa: E402
-    CAM_H, CAM_TOP, crop_path, crop_x_expr, even, facecam, ffmpeg, has_audio,
-    is_group_shot, pick_layout, render, scan_faces, video_size,
+    crop_path, crop_x_expr, even, facecam, ffmpeg, has_audio, is_group_shot, pick_layout, render, scan_faces,
 )
 from signals import (  # noqa: E402
-    EMOTE_ONLY_RE, LAUGH_RE, PREF_LANGS, SR_LEVELS, audio_peaks, chat_peaks, chat_timeout, fmt_ts,
-    load_audio, parse_chat, parse_json3, pick_track, timeline,
+    SR_LEVELS, audio_peaks, chat_peaks, chat_timeout, fmt_ts, load_audio, parse_chat, parse_json3, pick_track, timeline,
 )
 from subtitles import (  # noqa: E402
-    EMPH_COLOR, OUT_H, OUT_W, SENT_END, SNAP_SLACK, SUB_POS, apply_fixes, ass_text,
-    ass_time, auto_picks, bgr, clean_clips, dead_air, make_ass, parse_ts,
-    refine_bounds, remap, snap_teaser, src_time,
+    EMPH_COLOR, SNAP_SLACK, apply_fixes, ass_text, ass_time, auto_picks, bgr, clean_clips, dead_air, make_ass,
+    parse_ts, refine_bounds, remap, snap_teaser, src_time,
 )
 
 SETTINGS_FILE = jobs.DIR / "_settings.json"
@@ -121,8 +115,7 @@ def load_settings():
 
 
 def save_settings(st):
-    jobs.DIR.mkdir(parents=True, exist_ok=True)
-    SETTINGS_FILE.write_text(st.model_dump_json(indent=1), encoding="utf-8")
+    jobs.atomic_write(SETTINGS_FILE, st.model_dump_json(indent=1))
 
 
 class Config(BaseModel):
@@ -149,12 +142,7 @@ def load_config():
 
 
 def save_config(cfg):
-    jobs.DIR.mkdir(parents=True, exist_ok=True)
-    tmp = CONFIG_FILE.with_suffix(".tmp")  # atomic: a reader never sees a half-written file (and drops the key)
-    tmp.write_text(cfg.model_dump_json(indent=1), encoding="utf-8")
-    with suppress(OSError):
-        os.chmod(tmp, 0o600)  # the API key: owner-only on the VPS
-    tmp.replace(CONFIG_FILE)
+    jobs.atomic_write(CONFIG_FILE, cfg.model_dump_json(indent=1), mode=0o600)  # API key: owner-only on VPS
     prune_cookies()
     apply_config(cfg)
 
@@ -275,7 +263,7 @@ CHAT_CMD = "import sys, truststore; truststore.inject_into_ssl(); import yt_dlp;
 def chat_start(url, job_dir):
     """Start downloading the live-chat replay in a subprocess (yt-dlp's chat download has no time limit of its own)."""
     args = [sys.executable, "-c", CHAT_CMD, "--skip-download", "--write-subs", "--sub-langs", "live_chat",
-            "--js-runtimes", "node", "-q", "--no-warnings", "-o", str(job_dir / "chat")]
+            "--js-runtimes", "deno", "--js-runtimes", "node", "-q", "--no-warnings", "-o", str(job_dir / "chat")]
     if COOKIES_FILE:
         args += ["--cookies", COOKIES_FILE]
     return subprocess.Popen(args + [url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -664,10 +652,7 @@ def watch_once(now=None):
                     del pending[vid]
             seen[ch] = seen[ch][:50]
         state.update(last_check=datetime.now().isoformat(timespec="seconds"), errors=errors)
-        jobs.DIR.mkdir(parents=True, exist_ok=True)
-        tmp = WATCH_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
-        tmp.replace(WATCH_FILE)
+        jobs.atomic_write(WATCH_FILE, json.dumps(state, indent=1))
     prune_cookies()
 
 

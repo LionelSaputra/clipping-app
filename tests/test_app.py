@@ -241,3 +241,32 @@ def test_security_and_cache_headers():
         assert r.headers["referrer-policy"] == "no-referrer"
         assert r.headers["x-frame-options"] == "DENY"
         assert r.headers["cache-control"] == "no-cache"
+
+
+def test_frontend_js_and_i18n_sync():
+    import json, re, shutil, subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent / "static"
+    html = (root / "index.html").read_text(encoding="utf-8")
+    js = (root / "app.js").read_text(encoding="utf-8")
+    assert "onclick=" not in html
+    if not shutil.which("node"):
+        return
+    assert subprocess.run(["node", "--check", str(root / "app.js")], capture_output=True).returncode == 0
+    en_match = re.search(r"const EN = (\{[\s\S]*?\n\s*\});", js)
+    pt_match = re.search(r"const parseTime = [\s\S]*?: NaN;", js)
+    assert en_match and pt_match
+    check = f"""
+const EN = ({en_match.group(1)});
+{pt_match.group(0)}
+if (parseTime("0:12:30") !== 750 || parseTime("1:05") !== 65 || parseTime("45") !== 45) process.exit(2);
+if (!Number.isNaN(parseTime("abc")) || !Number.isNaN(parseTime(""))) process.exit(3);
+const body = {json.dumps(html)}.match(/<body>([\\s\\S]*)<\\/body>/)[1].replace(/<script[\\s\\S]*?<\\/script>/g, "");
+const texts = body.split(/<[^>]+>/).map(x => x.replace(/&amp;/g, "&").replace(/\\s+/g, " ").trim()).filter(Boolean);
+const skip = new Set(["Clipper", "Indonesia", "English", "API key", "Google Drive", "Bahasa Indonesia", "Upload cookies.txt"]);
+const missing = texts.filter(x => !(x in EN) && !skip.has(x));
+if (missing.length) {{ console.error("Missing EN keys:", missing); process.exit(4); }}
+"""
+    r = subprocess.run(["node", "-e", check], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

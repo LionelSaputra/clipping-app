@@ -62,18 +62,25 @@ def all():
             continue
 
 
+def atomic_write(path, text, mode=None):
+    """Write text via a sibling .tmp file and replace, retrying brief Windows file-lock collisions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    if mode is not None:
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, mode)
+    for _ in range(20):
+        try:
+            return tmp.replace(path)
+        except PermissionError:  # Windows: a concurrent reader may hold the file open briefly
+            time.sleep(0.05)
+    return tmp.replace(path)
+
+
 def save(job):
-    d = DIR / job["id"]
     with _lock:
-        d.mkdir(parents=True, exist_ok=True)
-        tmp = d / "job.json.tmp"
-        tmp.write_text(json.dumps(job, ensure_ascii=False, indent=1), encoding="utf-8")
-        for _ in range(20):
-            try:
-                return tmp.replace(d / "job.json")
-            except PermissionError:  # Windows: the API may be reading job.json at this exact moment
-                time.sleep(0.05)
-        tmp.replace(d / "job.json")
+        atomic_write(DIR / job["id"] / "job.json", json.dumps(job, ensure_ascii=False, indent=1))
 
 
 def check_cancel(job_id):
