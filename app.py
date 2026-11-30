@@ -263,6 +263,7 @@ def _clip(job, n):
 @app.post("/api/jobs/{job_id}/clips/{n}/rate")
 def rate_clip(job_id: str, n: int, body: Rating):
     """👍/👎 on a clip; the AI reads these ratings when picking moments for the next jobs."""
+    _clip(jobs.load(job_id), n)  # an unknown clip is 404 even while the job runs (clips are never removed)
     jobs.edit(job_id, lambda job: _clip(job, n).update(rating=body.rating))
     return {"rating": body.rating}
 
@@ -270,6 +271,8 @@ def rate_clip(job_id: str, n: int, body: Rating):
 @app.post("/api/jobs/{job_id}/clips/{n}/text")
 def edit_clip_text(job_id: str, n: int, body: ClipText):
     """Fix the title or post caption of a finished clip (the hook is burned into the video, so it stays)."""
+    _clip(jobs.load(job_id), n)  # 404 before 409, as for ratings
+
     def change(job):
         _clip(job, n).update(body.model_dump())
         return job, _clip(job, n)

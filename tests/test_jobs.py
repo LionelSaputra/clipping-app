@@ -16,6 +16,7 @@ def new_job():
 
 def test_create_queues_an_analysis_run():
     job, runs = new_job()
+    assert job is not runs[0]  # the caller's copy is not the dict the run's thread changes
     saved = jobs.load(job["id"])
     assert saved["status"] == "queued" and saved["queued_for"] == "analyze"
     assert [r["id"] for r in runs] == [job["id"]]
@@ -62,8 +63,11 @@ def test_queue_run_clears_a_stale_cancel_and_refused_prepare_keeps_the_job():
         jobs.queue_run(job["id"], "render", lambda j: None, prepare=refuse)
     assert jobs.load(job["id"])["status"] == "error"
     started = []
+    job["error"] = "ffmpeg gagal"
+    jobs.save(job)
     jobs.queue_run(job["id"], "upload", started.append)
     assert started[0]["queued_for"] == "upload"
+    assert jobs.load(job["id"])["error"] is None  # the waiting retry no longer shows the old failure
     jobs.step(started[0], "uploading")  # no Cancelled from the old request
 
 

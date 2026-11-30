@@ -93,10 +93,11 @@ def step(job, status, message=""):
 
 
 def _start(job, queued_for, run):
-    job["queued_for"] = queued_for
+    job["queued_for"], job["error"] = queued_for, None  # a retry must not show the last failure while it waits
     step(job, "queued", WAIT[queued_for])  # saved before the thread starts: a double click sees it queued
+    snapshot = dict(job)  # the run's thread changes job from now on; callers get a copy that stays put
     threading.Thread(target=run, args=(job,), daemon=True).start()
-    return job
+    return snapshot
 
 
 def create(url, settings, run, **extra):

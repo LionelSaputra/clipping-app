@@ -85,6 +85,7 @@ def test_rate_clip(monkeypatch):
     jobs.step(job, "rendering")
     url = f"/api/jobs/{job['id']}/clips/0/rate"
     assert client.post(url, json={"rating": 1}).status_code == 409  # job still writing job.json
+    assert client.post(f"/api/jobs/{job['id']}/clips/5/rate", json={"rating": 1}).status_code == 404  # 404 before 409
     jobs.step(job, "done")
     assert client.post(url, json={"rating": 2}).status_code == 422
     assert client.post(f"/api/jobs/{job['id']}/clips/5/rate", json={"rating": 1}).status_code == 404
