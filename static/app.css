@@ -393,19 +393,6 @@ textarea {
   cursor: not-allowed;
 }
 
-body.has-job #go {
-  background: var(--s2);
-  border-color: var(--line);
-  color: var(--ink);
-  font-weight: 500;
-}
-
-body.has-job #go:hover {
-  background: var(--s3);
-  border-color: var(--s4);
-  filter: none;
-}
-
 #f label.lbl {
   display: block;
   font-weight: 500;
