@@ -21,6 +21,7 @@ import truststore
 truststore.inject_into_ssl()  # use the OS cert store (works behind antivirus HTTPS scanning, e.g. Avast)
 
 import anthropic
+import httpx
 import numpy as np
 import yt_dlp
 from pydantic import BaseModel, Field, model_validator
@@ -65,6 +66,9 @@ CONFIG_FILE = jobs.DIR / "_config.json"  # server settings from the Pengaturan p
 COOKIES_DIR = jobs.DIR / "_cookies"
 WATCH_FILE = jobs.DIR / "_watch.json"
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")  # only for videos without YouTube captions
+GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
+GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+GROQ_CHUNK_SEC = 1200  # 20-min mono 16 kHz 32 kbps MP3 ≈ 4.8 MB, well under Groq's 25 MB limit
 RCLONE = os.environ.get("RCLONE", "rclone")  # full path when rclone is not on this process's PATH
 PAD_BEFORE, PAD_AFTER = 3.0, 4.0  # extra seconds downloaded around a clip so the cut can snap to a sentence
 # shortcut: Whisper loads the whole audio into RAM (~0.23 GB per hour, briefly twice that) and runs ~realtime on 2
@@ -123,6 +127,7 @@ class Config(BaseModel):
     anthropic_api_key: str = Field(default="", max_length=300)
     anthropic_base_url: str = Field(default="", max_length=300, pattern=r"^(https?://\S+)?$")
     claude_model: str = Field(default="", max_length=100, pattern=r"^([\w.:@/-]+)?$")
+    groq_api_key: str = Field(default="", max_length=300)
     # passed to rclone as an argument, so it must never start with "-"
     drive_remote: str = Field(default="", max_length=200, pattern=r"^(\w[\w .-]*:[^\r\n]*)?$")
     keep_days: float | None = Field(default=None, ge=0.5, le=60)
@@ -131,7 +136,8 @@ class Config(BaseModel):
 
 
 CONFIG_ENV = {"anthropic_api_key": "ANTHROPIC_API_KEY", "anthropic_base_url": "ANTHROPIC_BASE_URL",
-              "claude_model": "CLAUDE_MODEL", "drive_remote": "DRIVE_REMOTE", "keep_days": "KEEP_DAYS"}
+              "claude_model": "CLAUDE_MODEL", "groq_api_key": "GROQ_API_KEY",
+              "drive_remote": "DRIVE_REMOTE", "keep_days": "KEEP_DAYS"}
 
 
 def load_config():
@@ -223,6 +229,67 @@ def ydl_opts(**extra) -> Any:
 
 
 
+def _audio_duration(path):
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                              "-of", "csv=p=0", str(path)], capture_output=True, text=True, check=True).stdout.strip()
+        return float(out) if out else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def transcribe_groq(audio_path, job_id=None):
+    """Transcribe audio via Groq Whisper API in 20-min MP3 chunks (~4.8 MB each) -> (lines, words)."""
+    audio_path = Path(audio_path)
+    d = audio_path.parent
+    for old in d.glob("chunk_*.mp3"):
+        with suppress(OSError):
+            old.unlink(missing_ok=True)
+    lines, words, offset = [], [], 0.0
+    headers = {"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"}
+    form = {"model": GROQ_WHISPER_MODEL, "response_format": "verbose_json",
+            "timestamp_granularities[]": ["word", "segment"]}
+    try:
+        if job_id:
+            check_cancel(job_id)
+        ffmpeg("-i", audio_path.name, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k",
+               "-f", "segment", "-segment_time", str(GROQ_CHUNK_SEC), "-reset_timestamps", "1",
+               "chunk_%03d.mp3", cwd=d)
+        with httpx.Client(timeout=300) as client:
+            for chunk in sorted(d.glob("chunk_*.mp3")):
+                if job_id:
+                    check_cancel(job_id)
+                with chunk.open("rb") as fh:
+                    r = client.post(GROQ_URL, headers=headers, data=form,
+                                    files={"file": (chunk.name, fh, "audio/mpeg")})
+                r.raise_for_status()
+                data = r.json()
+                chunk_lines = []
+                for s in data.get("segments") or []:
+                    txt = (s.get("text") or "").strip()
+                    if txt:
+                        chunk_lines.append((round(offset + float(s["start"]), 3),
+                                            round(offset + float(s["end"]), 3), txt))
+                lines += chunk_lines
+                raw_words = [w for w in data.get("words") or [] if (w.get("word") or "").strip()]
+                if raw_words:
+                    words += [(round(offset + float(w["start"]), 3),
+                               round(offset + float(w["end"]), 3), w["word"].strip()) for w in raw_words]
+                else:
+                    for s0, s1, txt in chunk_lines:
+                        toks = txt.split()
+                        each = (s1 - s0) / max(1, len(toks))
+                        words += [(round(s0 + k * each, 3), round(s0 + (k + 1) * each, 3), w)
+                                  for k, w in enumerate(toks)]
+                dur = data.get("duration") or _audio_duration(chunk) or float(GROQ_CHUNK_SEC)
+                offset += float(dur)
+    finally:
+        for chunk in d.glob("chunk_*.mp3"):
+            with suppress(OSError):
+                chunk.unlink(missing_ok=True)
+    return lines, words
+
+
 def get_transcript(job, info, ydl):
     """-> (lines for the AI, timed words for subtitles and cuts, language). YouTube captions first, Whisper as fallback."""
     lang, formats = pick_track(info)
@@ -231,14 +298,21 @@ def get_transcript(job, info, ydl):
         lines, words = parse_json3(json.loads(ydl.urlopen(fmt["url"]).read().decode("utf-8")))
         if words:
             return lines, words, (lang or "").split("-")[0]
-    if (info.get("duration") or 0) > MAX_WHISPER_SEC:
+    use_groq = bool(os.environ.get("GROQ_API_KEY"))
+    if not use_groq and (info.get("duration") or 0) > MAX_WHISPER_SEC:
         raise RuntimeError(f"Video ini tidak punya caption YouTube dan lebih dari {MAX_WHISPER_SEC // 3600} jam. "
                            "Transkripsi seluruh audio di CPU terlalu lama dan bisa menghabiskan RAM server.")
-    step(job, "transcribing", "Video tidak punya caption YouTube; mentranskripsi seluruh audio (lambat)...")
+    msg = ("Video tidak punya caption YouTube; mentranskripsi audio via Groq Whisper (cepat)..." if use_groq
+           else "Video tidak punya caption YouTube; mentranskripsi seluruh audio (lambat)...")
+    step(job, "transcribing", msg)
     d = jobs.DIR / job["id"]
-    with yt_dlp.YoutubeDL(ydl_opts(format="bestaudio", outtmpl=str(d / "audio.%(ext)s"))) as y:
+    hooks = [lambda _: check_cancel(job["id"])]
+    with yt_dlp.YoutubeDL(ydl_opts(format="bestaudio", outtmpl=str(d / "audio.%(ext)s"), progress_hooks=hooks)) as y:
         y.download([job["url"]])
     audio = next(d.glob("audio.*"))
+    if use_groq:
+        lines, words = transcribe_groq(audio, job["id"])
+        return lines, words, None
     segs, _ = whisper(WHISPER_MODEL).transcribe(load_audio(audio), vad_filter=True, word_timestamps=True,
                                                 condition_on_previous_text=False)  # stops repetition loops
     lines, words = [], []
@@ -526,8 +600,13 @@ def friendly_error(e):
     t = str(e).lower()
     if isinstance(e, anthropic.RateLimitError):  # before the YouTube checks: its text also says "too many requests"
         return "API Claude sedang membatasi permintaan (rate limit). Tunggu beberapa menit, lalu jalankan lagi."
+    if isinstance(e, httpx.HTTPStatusError):
+        if e.response.status_code == 401:
+            return "API key Groq salah. Atur di menu Pengaturan."
+        if e.response.status_code == 429:
+            return "Batas gratis Groq Whisper tercapai. Tunggu beberapa saat atau gunakan tier berbayar."
     cookies = "Upload cookies.txt dari browser yang sudah login YouTube di menu Pengaturan, lalu jalankan lagi."
-    if not isinstance(e, anthropic.APIError) and ("not a bot" in t or "http error 429" in t or "too many requests" in t):
+    if not isinstance(e, (anthropic.APIError, httpx.HTTPStatusError)) and ("not a bot" in t or "http error 429" in t or "too many requests" in t):
         return "YouTube memblokir server ini dan meminta login. " + (
             "cookies.txt yang dipakai mungkin sudah kedaluwarsa. " + cookies.replace("Upload", "Upload ulang")
             if COOKIES_FILE else cookies)
@@ -594,7 +673,7 @@ def run_job(job, picks=None, upload_only=False):
         step(job, "error", friendly_error(e) or "Gagal")
     finally:
         prune_cookies()
-        for f in [*job_dir.glob("seg_*"), *job_dir.glob("audio.*"), *job_dir.glob("chat.*")]:  # partial downloads
+        for f in [*job_dir.glob("seg_*"), *job_dir.glob("audio.*"), *job_dir.glob("chunk_*.mp3"), *job_dir.glob("chat.*")]:  # partial downloads
             f.unlink(missing_ok=True)
 
 
@@ -603,6 +682,7 @@ def run_job(job, picks=None, upload_only=False):
 # shortcut: YouTube makes a long stream's auto-captions hours after it ends, so a finished stream waits this long
 # before its job starts (without captions it would need Whisper, which refuses streams over 2 h); tune if it misses.
 WATCH_DELAY = 3 * 3600
+GROQ_WATCH_DELAY = 10 * 60  # with Groq Whisper we don't have to wait hours for YouTube's auto-captions
 _watching = threading.Lock()
 
 
@@ -625,6 +705,7 @@ def watch_once(now=None):
             state = {}
         seen, errors = state.setdefault("seen", {}), {}
         channels = load_config().watch_channels
+        delay = GROQ_WATCH_DELAY if os.environ.get("GROQ_API_KEY") else WATCH_DELAY
         state["pending"] = {ch: p for ch, p in (state.get("pending") or {}).items() if ch in channels}
         for ch in list(seen):  # a removed channel forgets its streams: re-adding it gets a fresh first look
             if ch not in channels:
@@ -645,7 +726,7 @@ def watch_once(now=None):
             for vid in ids:
                 if vid in seen[ch]:
                     continue
-                if now - pending.setdefault(vid, now) >= WATCH_DELAY:
+                if now - pending.setdefault(vid, now) >= delay:
                     start_job(f"https://www.youtube.com/watch?v={vid}",
                               load_settings().model_copy(update={"review": True}), source="watch")
                     seen[ch].insert(0, vid)

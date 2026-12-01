@@ -87,6 +87,7 @@ class ClipText(BaseModel):
 
 class ConfigIn(pipeline.Config):
     anthropic_api_key: str | None = Field(default=None, max_length=300)  # type: ignore[assignment]  # None = keep saved, "" = remove
+    groq_api_key: str | None = Field(default=None, max_length=300)  # type: ignore[assignment]  # None = keep saved, "" = remove
     version: int | None = None
 
 
@@ -124,17 +125,21 @@ def _config_version():
 @app.get("/api/config")
 def get_config():
     """Server settings for the Pengaturan page. The API key itself never leaves the server."""
-    cfg, key = pipeline.load_config(), os.environ.get("ANTHROPIC_API_KEY", "")
+    cfg = pipeline.load_config()
+    key, gkey = os.environ.get("ANTHROPIC_API_KEY", ""), os.environ.get("GROQ_API_KEY", "")
     try:
         watch = json.loads(pipeline.WATCH_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         watch = {}
-    return cfg.model_dump(exclude={"anthropic_api_key"}) | {
+    return cfg.model_dump(exclude={"anthropic_api_key", "groq_api_key"}) | {
         "version": _config_version(),
         "api_key": ("…" + key[-4:] if len(key) > 12 else "tersimpan") if key else None,
         "api_key_from": "pengaturan" if cfg.anthropic_api_key else ".env" if key else None,
+        "groq_api_key": ("…" + gkey[-4:] if len(gkey) > 12 else "tersimpan") if gkey else None,
+        "groq_api_key_from": "pengaturan" if cfg.groq_api_key else ".env" if gkey else None,
         # what an empty field falls back to, shown as the placeholder
-        "env": {f: pipeline._ENV0.get(e, "") for f, e in pipeline.CONFIG_ENV.items() if f != "anthropic_api_key"},
+        "env": {f: pipeline._ENV0.get(e, "") for f, e in pipeline.CONFIG_ENV.items()
+                if f not in ("anthropic_api_key", "groq_api_key")},
         "cookies": "upload" if pipeline.uploaded_cookies() else ".env" if pipeline.COOKIES_FILE else None,
         "watch_last": watch.get("last_check"), "watch_errors": watch.get("errors") or {},
         "watch_pending": sum(len(p) for p in (watch.get("pending") or {}).values() if isinstance(p, dict))}
@@ -164,13 +169,14 @@ def set_config(body: ConfigIn):
         # no key is saved here) only ever goes to the .env address.
         typed = (body.anthropic_api_key or "").strip()
         key = old.anthropic_api_key if body.anthropic_api_key is None else typed
+        gkey = old.groq_api_key if body.groq_api_key is None else body.groq_api_key.strip()
         new_base = base(body.anthropic_base_url)
         if not typed and new_base != base(old.anthropic_base_url):
             raise HTTPException(400, "Isi ulang API key saat mengganti alamat API.")
         if not key and new_base != base(""):
             raise HTTPException(400, "Alamat API khusus butuh API key sendiri. Isi API key, atau kosongkan alamat API dulu.")
-        pipeline.save_config(pipeline.Config(**body.model_dump(exclude={"anthropic_api_key", "watch_channels", "version"}),
-                                             anthropic_api_key=key, watch_channels=chans))
+        pipeline.save_config(pipeline.Config(**body.model_dump(exclude={"anthropic_api_key", "groq_api_key", "watch_channels", "version"}),
+                                             anthropic_api_key=key, groq_api_key=gkey, watch_channels=chans))
     if set(chans) - set(old.watch_channels):  # a new channel: record its current streams now, so none of them is clipped
         threading.Thread(target=pipeline.watch_once, daemon=True).start()
     return get_config()

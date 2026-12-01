@@ -38,6 +38,8 @@ const $ = s => document.querySelector(s);
     "Bahasa": "Language", "API Claude": "Claude API",
     "Alamat server API (kosongkan kalau memakai API resmi Anthropic)": "API base URL (leave empty for official Anthropic API)",
     "Model Claude": "Claude model",
+    "Groq Whisper": "Groq Whisper",
+    "Groq API key (opsional, untuk transkripsi cepat)": "Groq API key (optional, for fast transcription)",
     "Folder Google Drive (nama-remote:folder, mis. gdrive:Clipper)": "Google Drive folder (remote:folder, e.g. gdrive:Clipper)",
     "Simpan video di server (hari)": "Keep videos on server (days)",
     "Pantau channel": "Watch channels",
@@ -47,6 +49,7 @@ const $ = s => document.querySelector(s);
     "https://www.youtube.com/@namachannel": "https://www.youtube.com/@channelname",
     "Cek setiap (menit)": "Check every (minutes)",
     "Simpan untuk seluruh tim": "Save for whole team", "Hapus API key tersimpan": "Remove saved API key",
+    "Hapus Groq API key": "Remove Groq API key",
     "Cookies YouTube": "YouTube Cookies",
     'Pakai ini kalau YouTube memblokir server ("Sign in to confirm you\'re not a bot"), atau untuk video member dan batas umur. Ekspor cookies.txt dari browser yang sudah login YouTube (mis. ekstensi "Get cookies.txt LOCALLY"), lalu upload di sini.':
       'Use this if YouTube blocks the server ("Sign in to confirm you\'re not a bot"), or for members-only and age-restricted videos. Export cookies.txt from a logged-in browser (e.g. "Get cookies.txt LOCALLY") and upload it here.',
@@ -54,7 +57,7 @@ const $ = s => document.querySelector(s);
   };
   const norm = s => s.replace(/\s+/g, " ").trim();
   function applyStaticLang() {
-    const skip = el => el.closest("#clips, #joblist, #review, #jobbox, #storage, #setsum, #key-hint, #watch-hint, #cookie-hint, #cfg-msg, #announce, script, style");
+    const skip = el => el.closest("#clips, #joblist, #review, #jobbox, #storage, #setsum, #key-hint, #groq-hint, #watch-hint, #cookie-hint, #cfg-msg, #announce, script, style");
     const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let n; (n = w.nextNode());) {
       if (!n.parentElement || skip(n.parentElement)) continue;
@@ -271,6 +274,14 @@ const $ = s => document.querySelector(s);
       : t("Belum ada API key. Tanpa ini AI tidak bisa memilih momen.", "No API key yet. AI cannot pick moments without one.");
     $("#key-hint").classList.toggle("bad", !c.api_key);
     $("#key-del").hidden = c.api_key_from !== "pengaturan";
+    f.groq_api_key.value = "";
+    f.groq_api_key.placeholder = c.groq_api_key ? t("Kosongkan kalau tidak mau mengganti", "Leave empty to keep current key") : t("Tempel Groq API key (gsk_...) di sini", "Paste Groq API key (gsk_...) here");
+    $("#groq-hint").textContent = c.groq_api_key
+      ? t(`Tersimpan (${c.groq_api_key}), dari ${c.groq_api_key_from === "pengaturan" ? "halaman ini" : "file .env"}. Kunci tidak pernah dikirim balik ke browser.`,
+        `Saved (${c.groq_api_key}), from ${c.groq_api_key_from === "pengaturan" ? "this page" : ".env file"}. The key is never sent back to the browser.`)
+      : t("Opsional. Tanpa ini, Clipper menunggu caption YouTube atau memakai Whisper lokal untuk video pendek.",
+        "Optional. Without this, Clipper waits for YouTube captions or uses local Whisper for short videos.");
+    $("#groq-del").hidden = c.groq_api_key_from !== "pengaturan";
     const errs = Object.entries(c.watch_errors);
     $("#watch-hint").textContent = !c.watch_channels.length ? "" : [
       c.watch_last ? `${t("Terakhir dicek", "Last checked")} ${fmtDate(c.watch_last)}.` : t("Belum pernah dicek.", "Never checked yet."),
@@ -301,6 +312,7 @@ const $ = s => document.querySelector(s);
       watch_minutes: +f.watch_minutes.value || 30, watch_channels: f.watch_channels.value.split("\n").map(s => s.trim()).filter(Boolean)
     };
     if (f.anthropic_api_key.value.trim()) body.anthropic_api_key = f.anthropic_api_key.value.trim();
+    if (f.groq_api_key.value.trim()) body.groq_api_key = f.groq_api_key.value.trim();
     if (cfgVersion !== null) body.version = cfgVersion;
     return body;
   }
@@ -343,6 +355,7 @@ const $ = s => document.querySelector(s);
     $("#cfg-save").disabled = false;
   };
   confirmBtn($("#key-del"), () => t("Ya, hapus API key", "Yes, remove API key"), () => sendConfig({ ...cfgBody(), anthropic_api_key: "" }, t("API key dihapus.", "API key removed.")));
+  confirmBtn($("#groq-del"), () => t("Ya, hapus Groq API key", "Yes, remove Groq API key"), () => sendConfig({ ...cfgBody(), groq_api_key: "" }, t("Groq API key dihapus.", "Groq API key removed.")));
   $("#cookie-up").onclick = () => $("#cookie-file").click();
   $("#cookie-file").onchange = async e => {
     const file = e.target.files[0];

@@ -351,9 +351,10 @@ def test_refine_bounds_lengthens_a_cut_by_at_most_snap_slack():
     assert e - s > 55
 
 
-def test_long_video_without_captions_is_refused():
+def test_long_video_without_captions_is_refused(monkeypatch):
     import pytest
     import pipeline
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="lebih dari 2 jam"):
         pipeline.get_transcript({"id": "abcabcabcabc"}, {"duration": 3 * 3600}, ydl=None)
 
@@ -619,6 +620,7 @@ def test_friendly_errors_name_the_fix():
 
 def test_watch_waits_for_captions_and_skips_old_streams(tmp_path, monkeypatch):
     import pipeline
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setattr(pipeline, "WATCH_FILE", tmp_path / "watch.json")
     monkeypatch.setattr(pipeline, "load_config", lambda: pipeline.Config(watch_channels=["https://www.youtube.com/@ch"]))
     monkeypatch.setattr(pipeline, "load_settings", lambda: pipeline.Settings(review=False))
@@ -800,3 +802,153 @@ def test_run_job_cancels_while_waiting_for_lock(tmp_path, monkeypatch):
     finally:
         pipeline._one_job_at_a_time.release()
     assert json.loads((tmp_path / job["id"] / "job.json").read_text())["status"] == "cancelled"
+
+
+def test_transcribe_groq_chunks_offsets_fallback_and_cleanup(tmp_path, monkeypatch):
+    import httpx
+    import pipeline
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_secret_123456")
+    audio = tmp_path / "audio.m4a"
+    audio.write_bytes(b"fake")
+    (tmp_path / "chunk_999.mp3").write_bytes(b"stale")
+    ff_calls, posts = [], []
+
+    def fake_ffmpeg(*args, cwd):
+        ff_calls.append((args, cwd))
+        assert not list(cwd.glob("chunk_*.mp3"))  # stale chunks removed first
+        (cwd / "chunk_000.mp3").write_bytes(b"mp3-0")
+        (cwd / "chunk_001.mp3").write_bytes(b"mp3-1")
+
+    responses = [
+        {"duration": 1200.5, "segments": [{"start": 1.0, "end": 3.0, "text": " halo dunia "}],
+         "words": [{"start": 1.0, "end": 1.8, "word": "halo"}, {"start": 2.0, "end": 3.0, "word": "dunia"}]},
+        {"segments": [{"start": 0.5, "end": 2.5, "text": "dua kata"}]},  # no words & no duration: falls back
+    ]
+
+    class FakeClient:
+        def __init__(self, timeout): self.timeout = timeout
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def post(self, url, headers, data, files):
+            posts.append((url, headers, data, files["file"][0]))
+            payload = responses[len(posts) - 1]
+            return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(pipeline, "ffmpeg", fake_ffmpeg)
+    monkeypatch.setattr(pipeline, "_audio_duration", lambda p: 600.0)
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    lines, words = pipeline.transcribe_groq(audio)
+    assert ff_calls[0][0][:2] == ("-i", "audio.m4a") and ff_calls[0][1] == tmp_path
+    assert [p[3] for p in posts] == ["chunk_000.mp3", "chunk_001.mp3"]
+    assert posts[0][0] == pipeline.GROQ_URL and posts[0][1] == {"Authorization": "Bearer gsk_test_secret_123456"}
+    assert posts[0][2]["model"] == pipeline.GROQ_WHISPER_MODEL and posts[0][2]["response_format"] == "verbose_json"
+    assert posts[0][2]["timestamp_granularities[]"] == ["word", "segment"]
+    assert lines == [(1.0, 3.0, "halo dunia"), (1201.0, 1203.0, "dua kata")]
+    assert words == [(1.0, 1.8, "halo"), (2.0, 3.0, "dunia"), (1201.0, 1202.0, "dua"), (1202.0, 1203.0, "kata")]
+    assert not list(tmp_path.glob("chunk_*.mp3"))
+
+
+def test_transcribe_groq_cleans_up_on_error_and_respects_cancel(tmp_path, monkeypatch):
+    import httpx
+    import pytest
+    import pipeline
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_secret_123456")
+    job_dir = tmp_path / "abcabcabcabc"
+    job_dir.mkdir()
+    audio = job_dir / "audio.m4a"
+    audio.write_bytes(b"fake")
+
+    def fake_ffmpeg(*args, cwd):
+        (cwd / "chunk_000.mp3").write_bytes(b"0")
+        (cwd / "chunk_001.mp3").write_bytes(b"1")
+
+    monkeypatch.setattr(pipeline, "ffmpeg", fake_ffmpeg)
+
+    # HTTP 429 error still cleans up temporary chunks
+    class ErrClient:
+        def __init__(self, timeout): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def post(self, url, **kw):
+            return httpx.Response(429, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "Client", ErrClient)
+    with pytest.raises(httpx.HTTPStatusError):
+        pipeline.transcribe_groq(audio)
+    assert not list(job_dir.glob("chunk_*.mp3"))
+
+    # Cancel after first chunk stops before second chunk and cleans up
+    posted = []
+    job = {"id": "abcabcabcabc"}
+    jobs.step(job, "transcribing")
+
+    class CancelClient:
+        def __init__(self, timeout): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def post(self, url, files, **kw):
+            posted.append(files["file"][0])
+            jobs.cancel(job["id"])
+            return httpx.Response(200, json={"duration": 10.0, "segments": [], "words": []},
+                                  request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "Client", CancelClient)
+    with pytest.raises(jobs.Cancelled):
+        pipeline.transcribe_groq(audio, job["id"])
+    jobs.step(job, "cancelled")
+    assert posted == ["chunk_000.mp3"] and not list(job_dir.glob("chunk_*.mp3"))
+
+
+def test_get_transcript_uses_groq_even_for_long_videos(tmp_path, monkeypatch):
+    import yt_dlp
+    import pipeline
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_secret_123456")
+    d = tmp_path / "abcabcabcabc"
+    d.mkdir()
+    called = []
+
+    class FakeYDL:
+        def __init__(self, opts): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def download(self, urls): (d / "audio.m4a").write_bytes(b"fake")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(pipeline, "transcribe_groq", lambda a, jid=None: (called.append((a, jid)) or [(0.0, 1.0, "hi")], [(0.0, 1.0, "hi")]))
+    job = {"id": "abcabcabcabc", "url": "https://youtu.be/x"}
+    lines, words, lang = pipeline.get_transcript(job, {"duration": 4 * 3600}, ydl=None)
+    assert lines == [(0.0, 1.0, "hi")] and words == [(0.0, 1.0, "hi")] and lang is None
+    assert called == [(d / "audio.m4a", "abcabcabcabc")] and "Groq" in job["message"]
+
+
+def test_friendly_errors_for_groq_status_codes():
+    import httpx
+    import pipeline
+    req = httpx.Request("POST", pipeline.GROQ_URL)
+    e401 = httpx.HTTPStatusError("401 Unauthorized", request=req, response=httpx.Response(401, request=req))
+    e429 = httpx.HTTPStatusError("429 Too Many Requests", request=req, response=httpx.Response(429, request=req))
+    e500 = httpx.HTTPStatusError("500 Too Many Requests", request=req, response=httpx.Response(500, request=req))
+    assert "Groq" in pipeline.friendly_error(e401) and "Pengaturan" in pipeline.friendly_error(e401)
+    assert "Groq" in pipeline.friendly_error(e429) and "YouTube" not in pipeline.friendly_error(e429)
+    assert pipeline.friendly_error(e500) is None
+
+
+def test_watch_uses_shorter_delay_with_groq_key(tmp_path, monkeypatch):
+    import pipeline
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_secret_123456")
+    monkeypatch.setattr(pipeline, "WATCH_FILE", tmp_path / "watch.json")
+    monkeypatch.setattr(pipeline, "load_config", lambda: pipeline.Config(watch_channels=["https://www.youtube.com/@ch"]))
+    monkeypatch.setattr(pipeline, "load_settings", lambda: pipeline.Settings(review=False))
+    streams, started = ["old1"], []
+    monkeypatch.setattr(pipeline, "finished_streams", lambda ch: list(streams))
+    monkeypatch.setattr(pipeline, "start_job", lambda url, st, **kw: started.append(url))
+    pipeline.watch_once(now=1000)
+    streams.insert(0, "new1")
+    pipeline.watch_once(now=2000)
+    assert started == []
+    pipeline.watch_once(now=2000 + pipeline.GROQ_WATCH_DELAY - 1)
+    assert started == []
+    pipeline.watch_once(now=2000 + pipeline.GROQ_WATCH_DELAY)
+    assert started == ["https://www.youtube.com/watch?v=new1"]

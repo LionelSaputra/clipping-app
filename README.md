@@ -26,11 +26,11 @@ Tempel link livestream YouTube (yang sudah selesai) → AI memilih momen terbaik
 
   Mode bisa dipilih manual. Judul juga bisa ditampilkan di atas video.
 - **Edit teks:** sebelum render, judul, teks hook di video, dan caption tiap kandidat bisa diubah ("Ubah judul, teks di video & caption"). Setelah render, judul dan caption untuk diposting masih bisa diubah, dan file `.txt` di Drive ikut diperbarui. Hook tidak bisa diubah lagi karena sudah terbakar di video.
-- **Pantau channel:** di menu Pengaturan, masukkan link channel (maks 10). Saat stream baru selesai, Clipper menunggu sekitar 3 jam sampai caption YouTube siap, lalu AI memilih momennya dan job berhenti di "Menunggu pilihanmu". Kredit AI hanya terpakai untuk analisis sampai kamu klik Render. Stream yang sudah ada sebelum channel ditambahkan tidak diproses.
+- **Pantau channel:** di menu Pengaturan, masukkan link channel (maks 10). Saat stream baru selesai, Clipper menunggu sekitar 3 jam sampai caption YouTube siap (atau 10 menit kalau Groq API key diisi), lalu AI memilih momennya dan job berhenti di "Menunggu pilihanmu". Kredit AI hanya terpakai untuk analisis sampai kamu klik Render. Stream yang sudah ada sebelum channel ditambahkan tidak diproses.
 - **Pesan error yang jelas:** kalau YouTube memblokir server, video dibatasi umur atau khusus member, atau API key salah, status job menyebut langkah perbaikannya.
 - **Riwayat** semua job dengan preview, download, salin caption, batalkan, jalankan ulang, dan hapus.
 - **Google Drive:** clip + file caption `.txt` di-upload otomatis, dan file di server langsung dihapus.
-- **Menu Pengaturan** (ikon roda gigi): tema gelap/terang/ikuti sistem dan bahasa Indonesia/English (per browser), lalu untuk seluruh tim: API key, alamat API dan model Claude, folder Google Drive, lama simpan video, upload cookies.txt, dan channel yang dipantau.
+- **Menu Pengaturan** (ikon roda gigi): tema gelap/terang/ikuti sistem dan bahasa Indonesia/English (per browser), lalu untuk seluruh tim: API key, alamat API dan model Claude, API key Groq (transkripsi cepat Whisper), folder Google Drive, lama simpan video, upload cookies.txt, dan channel yang dipantau.
 
 ## Di mana clip disimpan?
 
@@ -141,7 +141,8 @@ Nilai yang diisi di menu Pengaturan disimpan di `jobs/_config.json` dan mengalah
 | `RCLONE` | `rclone` | Path lengkap ke rclone kalau tidak ada di PATH aplikasi. |
 | `COOKIES_FILE` | — | cookies.txt untuk yt-dlp. |
 | `KEEP_DAYS` | `3` | Video di server dihapus setelah sekian hari. Riwayat, thumbnail, dan caption tetap disimpan. |
-| `WHISPER_MODEL` | `small` | Hanya dipakai untuk video tanpa caption YouTube (lambat di CPU). Video tanpa caption yang lebih dari 2 jam ditolak supaya RAM server tidak habis. |
+| `GROQ_API_KEY` | — | Opsional. Transkripsi cepat lewat Groq Whisper (`whisper-large-v3-turbo`) saat video belum punya caption YouTube (tidak dibatasi 2 jam; pantau channel juga hanya menunggu 10 menit). |
+| `WHISPER_MODEL` | `small` | Hanya dipakai untuk video tanpa caption YouTube saat `GROQ_API_KEY` kosong (lambat di CPU). Video tanpa caption yang lebih dari 2 jam ditolak supaya RAM server tidak habis. |
 | `JOBS_DIR` | `./jobs` | Lokasi data. |
 
 ## Tes

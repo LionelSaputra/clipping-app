@@ -185,6 +185,11 @@
                 name="anthropic_base_url" spellcheck="false"></label>
             <label class="wide">Model Claude <input name="claude_model" spellcheck="false"></label>
 
+            <h3>Groq Whisper</h3>
+            <label class="wide">Groq API key (opsional, untuk transkripsi cepat) <input type="password"
+                name="groq_api_key" autocomplete="off" spellcheck="false"></label>
+            <p class="hint wide" id="groq-hint"></p>
+
             <h3>Google Drive</h3>
             <label class="wide">Folder Google Drive (nama-remote:folder, mis. gdrive:Clipper) <input name="drive_remote"
                 spellcheck="false"></label>
@@ -204,6 +209,7 @@
           <div class="cfgacts">
             <button class="btn primary" id="cfg-save">Simpan untuk seluruh tim</button>
             <button type="button" class="btn" id="key-del" hidden>Hapus API key tersimpan</button>
+            <button type="button" class="btn" id="groq-del" hidden>Hapus Groq API key</button>
             <span class="hint" id="cfg-msg" role="status"></span>
           </div>
         </form>

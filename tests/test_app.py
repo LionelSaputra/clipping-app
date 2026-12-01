@@ -149,6 +149,40 @@ def test_server_config_keeps_the_api_key_on_the_server(tmp_path, monkeypatch):
     assert client.post("/api/config", json={"watch_channels": ["https://example.com/@x"]}).status_code == 400
 
 
+def test_groq_api_key_config_never_leaks_and_roundtrips(tmp_path, monkeypatch):
+    _isolate_config(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "_ENV0", {})
+    pipeline.apply_config()
+    r = client.get("/api/config")
+    c = r.json()
+    assert c["groq_api_key"] is None and c["groq_api_key_from"] is None and "groq_api_key" not in c["env"]
+    # .env fallback is masked and excluded from env placeholders
+    monkeypatch.setattr(pipeline, "_ENV0", {"GROQ_API_KEY": "gsk_env_fallback_9999"})
+    pipeline.apply_config()
+    r = client.get("/api/config")
+    c = r.json()
+    assert "gsk_env_fallback_9999" not in r.text and "fallback" not in r.text
+    assert c["groq_api_key"] == "…9999" and c["groq_api_key_from"] == ".env" and "groq_api_key" not in c["env"]
+    # saving from Pengaturan masks the key, strips whitespace, and never leaks it in response
+    r = client.post("/api/config", json={"groq_api_key": "  gsk_saved_secret_1234  "})
+    c = r.json()
+    assert r.status_code == 200 and "gsk_saved_secret_1234" not in r.text and "secret" not in r.text
+    assert c["groq_api_key"] == "…1234" and c["groq_api_key_from"] == "pengaturan"
+    assert os.environ["GROQ_API_KEY"] == "gsk_saved_secret_1234"
+    # omitting groq_api_key keeps the saved key
+    c = client.post("/api/config", json={"keep_days": 5}).json()
+    assert os.environ["GROQ_API_KEY"] == "gsk_saved_secret_1234" and c["groq_api_key"] == "…1234" and c["groq_api_key_from"] == "pengaturan"
+    # short key (<= 12 chars) is masked as "tersimpan"
+    r = client.post("/api/config", json={"groq_api_key": "gsk_short"})
+    assert r.status_code == 200 and "gsk_short" not in r.text and r.json()["groq_api_key"] == "tersimpan"
+    # empty string deletes saved key -> falls back to .env, or removes env var when .env has none
+    c = client.post("/api/config", json={"groq_api_key": ""}).json()
+    assert c["groq_api_key"] == "…9999" and c["groq_api_key_from"] == ".env" and os.environ["GROQ_API_KEY"] == "gsk_env_fallback_9999"
+    monkeypatch.setattr(pipeline, "_ENV0", {})
+    c = client.post("/api/config", json={"groq_api_key": ""}).json()
+    assert "GROQ_API_KEY" not in os.environ and c["groq_api_key"] is None and c["groq_api_key_from"] is None
+
+
 def test_cookies_upload(tmp_path, monkeypatch):
     _isolate_config(tmp_path, monkeypatch)
     assert client.put("/api/cookies", content=b"not cookies").status_code == 400
