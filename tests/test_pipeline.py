@@ -990,6 +990,23 @@ def test_transcribe_groq_retries_429_and_keeps_completed_chunks(tmp_path, monkey
     assert [t for _, _, t in lines] == ["chunk_000.mp3", "chunk_001.mp3"]
     assert calls == ["chunk_000.mp3", "chunk_001.mp3", "chunk_001.mp3"]
 
+    # Long hourly/daily retry-after (> 120s) fails fast instead of blocking the server for hours
+    import pytest
+    slept = []
+    monkeypatch.setattr(pipeline.time, "sleep", lambda s: slept.append(s))
+
+    class QuotaClient:
+        def __init__(self, timeout): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def post(self, url, **kw):
+            return httpx.Response(429, headers={"retry-after": "3600"}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "Client", QuotaClient)
+    with pytest.raises(httpx.HTTPStatusError):
+        pipeline.transcribe_groq(audio)
+    assert slept == []
+
 
 def test_make_ass_splits_subtitle_group_at_teaser_cut():
     words = [(1.5, 2.0, "BELAKANG!"), (2.0, 2.4, "kata0"), (2.4, 2.8, "kata1")]
@@ -1019,7 +1036,7 @@ def test_editor_failure_falls_back_to_first_pass_and_cancel_stops_before_editor(
     assert len(kept) == 1 and proposed == 1 and rejected is False and calls == ["ClipList", "Review"]
 
     # Cancel before editor stops the second paid Claude call
-    job = {"id": "abcdefabcdef"}
+    job = {"id": "deadbeef1234"}
     jobs.step(job, "picking")
     calls.clear()
 
@@ -1030,8 +1047,11 @@ def test_editor_failure_falls_back_to_first_pass_and_cancel_stops_before_editor(
                                     caption="C", hashtags=["a"])])
 
     monkeypatch.setattr(pipeline.ai_select, "ask", cancel_during_first)
-    with pytest.raises(jobs.Cancelled):
-        pick_clips(LINES, INFO, Settings(ai_editor=True), 3, job_id=job["id"])
+    try:
+        with pytest.raises(jobs.Cancelled):
+            pick_clips(LINES, INFO, Settings(ai_editor=True), 3, job_id=job["id"])
+    finally:
+        jobs._cancelled.discard(job["id"])
     assert calls == ["ClipList"]
 
 
@@ -1063,3 +1083,28 @@ def test_watch_skips_video_already_clipped_manually(tmp_path, monkeypatch):
     pipeline.watch_once(now=2000)
     pipeline.watch_once(now=2000 + pipeline.WATCH_DELAY + 10)
     assert started == []
+
+
+def test_remap_keeps_rounded_first_word_and_parse_chat_skips_prestream():
+    import json
+    from pipeline import parse_chat, refine_bounds, remap, snap_teaser
+
+    # 3-decimal start (10.126) rounds up to 10.13 in refine_bounds: first word must survive remap
+    words = [(9.0, 9.8, "awal"), (9.8, 10.126, "sebelum."), (10.126, 10.5, "HALO"), (10.5, 20.0, "isi")]
+    cut_s, cut_e = refine_bounds(words, 10.1, 19.5, 25.0)
+    clip_words = [(ws - cut_s, we - cut_s, t) for ws, we, t in words if cut_s - 0.05 <= ws < cut_e]
+    out = remap(clip_words, [(0.0, round(cut_e - cut_s, 2))])
+    assert cut_s == 10.13 and out[0] == (0.0, 0.37, "HALO")
+    # Rounding down (10.124 -> 10.12) must not pull in the previous word's 4 ms tail
+    assert [t for _, _, t in remap([(-0.04, 0.004, "ya"), (0.004, 0.4, "HALO")], [(0.0, 1.0)])] == ["HALO"]
+    # Same for teaser start
+    twords = [(0.0, 14.0, "a"), (14.0, 15.126, "prev"), (15.126, 16.0, "TEASER1"), (16.0, 17.0, "TEASER2")]
+    t = snap_teaser(twords, 15.1, 16.8, 0.0, 25.0)
+    assert t == (15.13, 17.25) and remap(twords, [t])[0] == (0.0, 0.87, "TEASER1")
+
+    # Pre-stream waiting-room chat has negative videoOffsetTimeMsec and must be dropped
+    def _msg(ms, text):
+        return json.dumps({"replayChatItemAction": {"videoOffsetTimeMsec": str(ms),
+                           "actions": [{"addChatItemAction": {"item": {"liveChatTextMessageRenderer": {
+                               "message": {"runs": [{"text": text}]}}}}}]}})
+    assert parse_chat("\n".join([_msg(-120000, "hadir"), _msg(5000, "mulai")])) == [(5.0, "mulai")]

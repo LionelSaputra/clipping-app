@@ -43,8 +43,8 @@ const $ = s => document.querySelector(s);
     "Folder Google Drive (nama-remote:folder, mis. gdrive:Clipper)": "Google Drive folder (remote:folder, e.g. gdrive:Clipper)",
     "Simpan video di server (hari)": "Keep videos on server (days)",
     "Pantau channel": "Watch channels",
-    'Setelah stream baru selesai, Clipper menunggu sekitar 3 jam sampai caption YouTube siap, lalu AI memilih momen dan berhenti di "Menunggu pilihanmu". Stream lama tidak ikut diproses.':
-      'After a new stream ends, Clipper waits about 3 hours for YouTube captions, picks moments, and stops at "Waiting for your picks". Older streams are skipped.',
+    'Setelah stream baru selesai, Clipper menunggu sekitar 3 jam sampai caption YouTube siap (atau ~10 menit jika Groq Whisper aktif), lalu AI memilih momen dan berhenti di "Menunggu pilihanmu". Stream lama tidak ikut diproses.':
+      'After a new stream ends, Clipper waits about 3 hours for YouTube captions (or ~10 minutes if Groq Whisper is set), picks moments, and stops at "Waiting for your picks". Older streams are skipped.',
     "Channel YouTube (satu link per baris, maks 10)": "YouTube channels (one link per line, max 10)",
     "https://www.youtube.com/@namachannel": "https://www.youtube.com/@channelname",
     "Cek setiap (menit)": "Check every (minutes)",
@@ -128,7 +128,7 @@ const $ = s => document.querySelector(s);
   const form = $("#f");
   const flash = {};  // one-shot card notes that must survive the card's redraw
   const copied = new Set();  // remembers which cards were already copied in this session
-  let timer, currentId = null, cards = [], reviewKey = "", statusKey = "", histKey = "", emptyKey = "", latestJob = null, driveReady = false, cfgVersion = null, cfgDirty = false;
+  let timer, currentId = null, cards = [], reviewKey = "", statusKey = "", actionsKey = "", histKey = "", emptyKey = "", latestJob = null, driveReady = false, cfgVersion = null, cfgDirty = false;
 
   function fill(s) {
     for (const el of form.elements)
@@ -240,7 +240,7 @@ const $ = s => document.querySelector(s);
     document.documentElement.lang = uiLang;
     try { localStorage.setItem("lang", uiLang); } catch { }
     applyStaticLang();
-    reviewKey = statusKey = emptyKey = histKey = ""; cards = []; $("#clips").innerHTML = "";
+    reviewKey = statusKey = actionsKey = emptyKey = histKey = ""; cards = []; $("#clips").innerHTML = "";
     if (!currentId) emptyBinder();
     summarize();
     loadSettings().catch(() => { });
@@ -357,7 +357,7 @@ const $ = s => document.querySelector(s);
     await sendConfig(cfgBody(), t("Tersimpan.", "Saved."));
     $("#cfg-save").disabled = false;
   };
-  confirmBtn($("#key-del"), () => t("Ya, hapus API key", "Yes, remove API key"), () => sendConfig({ ...cfgBody(), anthropic_api_key: "" }, t("API key dihapus.", "API key removed.")));
+  confirmBtn($("#key-del"), () => t("Ya, hapus API key", "Yes, remove API key"), () => sendConfig({ ...cfgBody(), anthropic_api_key: "", anthropic_base_url: "" }, t("API key dihapus.", "API key removed.")));
   confirmBtn($("#groq-del"), () => t("Ya, hapus Groq API key", "Yes, remove Groq API key"), () => sendConfig({ ...cfgBody(), groq_api_key: "" }, t("Groq API key dihapus.", "Groq API key removed.")));
   $("#cookie-up").onclick = () => $("#cookie-file").click();
   $("#cookie-file").onchange = async e => {
@@ -661,17 +661,15 @@ const $ = s => document.querySelector(s);
   }
 
   function show(job) {
-    if (job.id !== currentId) { currentId = job.id; cards = []; reviewKey = statusKey = emptyKey = ""; $("#clips").innerHTML = ""; }
+    if (job.id !== currentId) { currentId = job.id; cards = []; reviewKey = statusKey = actionsKey = emptyKey = ""; $("#clips").innerHTML = ""; }
     $("#jobbox").hidden = false;
     document.body.classList.add("has-job");
     const tm = timing(job);  // outside the redraw key: it changes every poll, and plain text keeps focus intact
     $("#timing").textContent = tm;
     $("#timing").hidden = !tm;
-    // redraw the job box only on change: a rebuilt Batalkan button would lose keyboard focus every poll
-    const sk = JSON.stringify([job.status, job.message, job.error, job.title, driveReady, (job.clips || []).map(c => [c.local, c.drive_id, c.drive_path])]);
+    const sk = JSON.stringify([uiLang, job.status, job.idle, job.message, job.error, job.title]);
     if (sk !== statusKey) {
       statusKey = sk;
-      say($("#jobactions"), "");  // an action's error belongs to the state it failed in
       const st = $("#status");
       st.className = job.status === "error" ? "error" : job.idle ? "" : "run";
       st.setAttribute("role", job.status === "error" ? "alert" : "status");
@@ -679,9 +677,16 @@ const $ = s => document.querySelector(s);
       $("#jobhead").innerHTML = job.title ? `<a href="${esc(job.url)}" target="_blank" rel="noopener">${esc(job.title)}</a>` : esc(job.url || "");
       $("#jobdate").textContent = fmtDate(job.created);
       stagesView(job);
+    }
+    // redraw action buttons only when available actions change, so an armed "Ya, batalkan job" survives progress updates
+    const canUpload = driveReady && (job.clips || []).some(c => c.local && !c.drive_id && !c.drive_path);
+    const ak = JSON.stringify([uiLang, job.id, job.idle, canUpload]);
+    if (ak !== actionsKey) {
+      actionsKey = ak;
+      say($("#jobactions"), "");
       jobActions(job);
     }
-    const key = `${job.status}|${(job.candidates || []).length}|${(job.clips || []).length}`;
+    const key = `${job.status}|${job.idle}|${(job.candidates || []).length}|${(job.clips || []).length}`;
     if (key !== reviewKey) {  // redraw only on change, so ticks and edits survive polling
       reviewKey = key;
       reviewPanel(job);
@@ -699,7 +704,7 @@ const $ = s => document.querySelector(s);
       `${t("bar = durasi dari batas", "bar = duration of")} ${(job.settings && job.settings.max_sec) || 60} ${t("dtk", "s max")}`,
     ].filter(Boolean).join(" · ") : "";
     clips.forEach((c, i) => {  // redraw a card only when its clip changed (e.g. moved to Drive)
-      const sig = JSON.stringify([uiLang, c.file, c.local, c.drive_id, c.drive_error, c.title, c.post_text]);
+      const sig = JSON.stringify([uiLang, c.file, c.local, c.drive_id, c.drive_error, c.title, c.post_text, c.rating]);
       if (cards[i] && cards[i].sig === sig) return;
       const el = clipCard(job, c, i);
       if (cards[i]) el.classList.add("dealt");  // a changed card swaps in place
@@ -723,7 +728,7 @@ const $ = s => document.querySelector(s);
     return parts.join(" · ");
   }
   function forget() {  // drop the open job from the view (deleted, or a link to a job that no longer exists)
-    currentId = null; cards = []; reviewKey = statusKey = emptyKey = "";
+    currentId = null; cards = []; reviewKey = statusKey = actionsKey = emptyKey = "";
     document.body.classList.remove("has-job");
     $("#review").innerHTML = ""; $("#jobhead").textContent = $("#jobdate").textContent = ""; $("#status").textContent = "";
     $("#jobactions").innerHTML = ""; say($("#jobactions"), "");

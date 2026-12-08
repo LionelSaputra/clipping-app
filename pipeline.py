@@ -39,7 +39,8 @@ def _load_dotenv(path=BASE / ".env"):
                 os.environ.setdefault(key.strip(), value)
 
 
-_load_dotenv()
+if not os.environ.get("CLIPPER_NO_DOTENV"):
+    _load_dotenv()
 _ENV0 = dict(os.environ)  # .env + the real environment: what a setting cleared on the Pengaturan page falls back to
 
 import jobs  # noqa: E402 - after .env, so jobs.DIR sees a JOBS_DIR set there
@@ -47,12 +48,12 @@ from jobs import Cancelled, check_cancel, save, step  # noqa: E402
 
 import ai_select  # noqa: E402
 import framing  # noqa: E402
-from ai_select import Clip, ClipList, Review, Verdict, apply_verdicts, ask, fix_words, pick_clips, taste  # noqa: E402
+from ai_select import Clip, ClipList, Review, Verdict, apply_verdicts, fix_words, pick_clips, taste  # noqa: E402
 from framing import (  # noqa: E402
-    crop_path, crop_x_expr, even, facecam, ffmpeg, has_audio, is_group_shot, pick_layout, render, scan_faces,
+    crop_path, crop_x_expr, facecam, ffmpeg, has_audio, is_group_shot, pick_layout, render,
 )
 from signals import (  # noqa: E402
-    SR_LEVELS, audio_peaks, chat_peaks, chat_timeout, fmt_ts, load_audio, parse_chat, parse_json3, pick_track, timeline,
+    SR_LEVELS, audio_peaks, chat_peaks, chat_timeout, fmt_ts, load_audio, parse_chat, parse_json3, pick_track,
 )
 from subtitles import (  # noqa: E402
     EMPH_COLOR, SNAP_SLACK, apply_fixes, ass_text, ass_time, auto_picks, bgr, clean_clips, dead_air, make_ass,
@@ -172,8 +173,8 @@ def prune_cookies():
 
 
 def apply_config(cfg=None):
-    """Make the Pengaturan values live: the Anthropic client reads os.environ, the rest reads these globals."""
-    global COOKIES_FILE, CLAUDE_MODEL, DRIVE_REMOTE, KEEP_DAYS
+    """Make the Pengaturan values live: the Anthropic/Groq clients read os.environ, the rest reads these globals."""
+    global COOKIES_FILE, DRIVE_REMOTE, KEEP_DAYS
     cfg = cfg or load_config()
     for field, env in CONFIG_ENV.items():
         v = getattr(cfg, field)
@@ -183,7 +184,6 @@ def apply_config(cfg=None):
         else:
             os.environ.pop(env, None)
     COOKIES_FILE = str(uploaded_cookies() or "") or _ENV0.get("COOKIES_FILE")
-    CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
     DRIVE_REMOTE = os.environ.get("DRIVE_REMOTE", "").rstrip("/")
     KEEP_DAYS = float(os.environ.get("KEEP_DAYS", 3))
 
@@ -270,6 +270,8 @@ def transcribe_groq(audio_path, job_id=None):
                         wait = max(1.0, float(r.headers.get("retry-after") or 10))
                     except ValueError:
                         wait = 10.0
+                    if wait > 120:  # hourly/daily quota exhausted: fail fast instead of blocking the server for hours
+                        break
                     rem = wait
                     while rem > 0:
                         if job_id:
@@ -522,6 +524,7 @@ def analyze(job, st):
     finally:
         if chat_proc and chat_proc.poll() is None:  # failed or cancelled midway: don't leave the download running
             chat_proc.kill()
+            chat_proc.wait()
     step(job, "picking", f"AI sedang memilih momen dari {len(lines)} baris caption"
          + (f" dan {len(msgs)} pesan chat" if msgs else "") + (", lalu editor AI menyaringnya..." if st.ai_editor else "..."))
     n = min(20, st.max_clips * 2 if st.review else st.max_clips + 3)
@@ -694,7 +697,8 @@ def run_job(job, picks=None, upload_only=False):
     finally:
         prune_cookies()
         for f in [*job_dir.glob("seg_*"), *job_dir.glob("audio.*"), *job_dir.glob("chunk_*.mp3"), *job_dir.glob("chat.*")]:  # partial downloads
-            f.unlink(missing_ok=True)
+            with suppress(OSError):
+                f.unlink(missing_ok=True)
 
 
 # ---------- channel watch (Pengaturan > Pantau channel) ----------

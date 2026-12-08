@@ -83,6 +83,8 @@ def parse_chat(lines):
             sec = int(action["videoOffsetTimeMsec"]) / 1000
         except (ValueError, KeyError, TypeError):
             continue
+        if sec < 0:  # pre-stream waiting-room chat cannot match any clip timestamp
+            continue
         for a in action.get("actions", []):
             item = a.get("addChatItemAction", {}).get("item", {})
             r = item.get("liveChatTextMessageRenderer") or item.get("liveChatPaidMessageRenderer")

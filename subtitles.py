@@ -133,7 +133,8 @@ def remap(words, pieces):
     """Clip-relative words -> the output timeline, where pieces [(a, b)] play back to back (a teaser repeats its words)."""
     out, off = [], 0.0
     for a, b in pieces:
-        out += [(round(off + s - a, 2), round(off + min(e, b) - a, 2), t) for s, e, t in words if a <= s < b]
+        out += [(round(off + max(0.0, s - a), 2), round(off + min(e, b) - a, 2), t)
+                for s, e, t in words if a <= s < b or (a - 0.05 <= s < a and e > a + 0.02)]
         off += b - a
     return out
 

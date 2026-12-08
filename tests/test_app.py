@@ -122,7 +122,7 @@ def _isolate_config(tmp_path, monkeypatch):
     """Point the server-settings files at tmp_path; env vars and globals the settings touch are restored after."""
     for name in ("CONFIG_FILE", "COOKIES_DIR", "WATCH_FILE"):
         monkeypatch.setattr(pipeline, name, tmp_path / name)
-    for name in ("COOKIES_FILE", "CLAUDE_MODEL", "DRIVE_REMOTE", "KEEP_DAYS"):
+    for name in ("COOKIES_FILE", "DRIVE_REMOTE", "KEEP_DAYS"):
         monkeypatch.setattr(pipeline, name, getattr(pipeline, name))
     for env in pipeline.CONFIG_ENV.values():  # re-set to the current value: monkeypatch then restores it afterwards
         if env in os.environ:
@@ -141,11 +141,11 @@ def test_server_config_keeps_the_api_key_on_the_server(tmp_path, monkeypatch):
                                          "watch_channels": ["https://youtube.com/@Windah/streams", "https://www.youtube.com/@Windah"]})
     c = r.json()
     assert r.status_code == 200 and "secret" not in r.text and c["api_key"] == "…3456" and c["api_key_from"] == "pengaturan"
-    assert os.environ["ANTHROPIC_API_KEY"] == "sk-ant-secret-123456" and pipeline.CLAUDE_MODEL == "claude-sonnet-5-5"
+    assert os.environ["ANTHROPIC_API_KEY"] == "sk-ant-secret-123456" and os.environ["CLAUDE_MODEL"] == "claude-sonnet-5-5"
     assert (pipeline.DRIVE_REMOTE, pipeline.KEEP_DAYS) == ("gdrive:Tim", 7)
     assert c["watch_channels"] == ["https://www.youtube.com/@Windah"]  # normalised, duplicates dropped
     client.post("/api/config", json={"claude_model": ""})  # key omitted: kept; model cleared: back to .env
-    assert os.environ["ANTHROPIC_API_KEY"] == "sk-ant-secret-123456" and pipeline.CLAUDE_MODEL == "claude-opus-5-5"
+    assert os.environ["ANTHROPIC_API_KEY"] == "sk-ant-secret-123456" and os.environ["CLAUDE_MODEL"] == "claude-opus-5-5"
     client.post("/api/config", json={"anthropic_api_key": ""})
     assert "ANTHROPIC_API_KEY" not in os.environ
     assert client.post("/api/config", json={"drive_remote": "--config=/etc/x:y"}).status_code == 422  # never an rclone flag
@@ -274,6 +274,20 @@ def test_removing_last_watched_channel_triggers_watch_sync(tmp_path, monkeypatch
     ran.clear()
     assert client.post("/api/config", json={"watch_channels": []}).status_code == 200
     assert ran.wait(2)
+
+
+def test_server_lock_blocks_second_instance_and_handles_oserror(tmp_path):
+    lock_path = tmp_path / "_server.lock"
+    first = app_module._acquire_server_lock(lock_path)
+    assert first is not None
+    try:
+        assert app_module._acquire_server_lock(lock_path) is None
+    finally:
+        first.close()
+    reacquired = app_module._acquire_server_lock(lock_path)
+    assert reacquired is not None
+    reacquired.close()
+    assert app_module._acquire_server_lock(tmp_path / "missing_dir" / "_server.lock") is None
 
 
 def test_remote_client_cannot_spoof_localhost_host_header(monkeypatch):

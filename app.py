@@ -28,8 +28,9 @@ FILE_RE = re.compile(r"clip_\d+\.mp4|thumb_\d+\.jpg")
 
 def _acquire_server_lock(path):
     """Non-blocking OS lock so a second accidental server launch does not run recover() on active jobs."""
-    fh = open(path, "a+b")
+    fh = None
     try:
+        fh = open(path, "a+b")
         if os.name == "nt":
             import msvcrt
             fh.seek(0)
@@ -43,7 +44,8 @@ def _acquire_server_lock(path):
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         return fh
     except OSError:
-        fh.close()
+        if fh is not None:
+            fh.close()
         return None
 
 
