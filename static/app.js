@@ -214,7 +214,7 @@ const $ = s => document.querySelector(s);
     clearTimeout(timer);
     const h = location.hash.slice(1);
     if (h === "riwayat") { view("hist"); loadHistory(); }
-    else if (h === "pengaturan") { view("conf"); loadConfig(); }
+    else if (h === "pengaturan") { view("conf"); if (!cfgDirty) loadConfig(); }
     else if (/^[0-9a-f]{12}$/.test(h)) { view("create"); poll(h); }
     else { view("create"); if (currentId) forget(); }
   }
@@ -256,6 +256,11 @@ const $ = s => document.querySelector(s);
   // server settings: shared by the whole team
   const cfgForm = $("#cfg");
   const cfgDefaults = () => ({ anthropic_base_url: t("API resmi Anthropic", "Official Anthropic API"), claude_model: "claude-opus-5-5", drive_remote: t("tidak memakai Google Drive", "Google Drive disabled"), keep_days: "3" });
+  function fillCookies(c) {
+    $("#cookie-hint").textContent = c.cookies === "upload" ? t("Memakai cookies.txt yang diupload di halaman ini.", "Using cookies.txt uploaded on this page.")
+      : c.cookies === ".env" ? t("Memakai file cookies bawaan server.", "Using the server's default cookies file.") : t("Belum ada cookies.txt.", "No cookies.txt uploaded.");
+    $("#cookie-del").hidden = c.cookies !== "upload";
+  }
   function fillConfig(c) {
     cfgVersion = c.version ?? null;
     cfgDirty = false;
@@ -288,9 +293,7 @@ const $ = s => document.querySelector(s);
       c.watch_pending ? t(`${c.watch_pending} stream selesai sedang menunggu caption.`, `${c.watch_pending} finished stream(s) waiting for captions.`) : "",
       ...errs.map(([ch, e]) => `${ch}: ${e}`)].filter(Boolean).join(" ");
     $("#watch-hint").classList.toggle("bad", errs.length > 0);
-    $("#cookie-hint").textContent = c.cookies === "upload" ? t("Memakai cookies.txt yang diupload di halaman ini.", "Using cookies.txt uploaded on this page.")
-      : c.cookies === ".env" ? t("Memakai file cookies bawaan server.", "Using the server's default cookies file.") : t("Belum ada cookies.txt.", "No cookies.txt uploaded.");
-    $("#cookie-del").hidden = c.cookies !== "upload";
+    fillCookies(c);
   }
   async function loadConfig() {
     try { const r = await fetch("/api/config"); if (!r.ok) throw 0; fillConfig(await r.json()); $("#cfg-msg").textContent = ""; }
@@ -317,8 +320,8 @@ const $ = s => document.querySelector(s);
     return body;
   }
   cfgForm.addEventListener("input", () => { cfgDirty = true; $("#cfg-msg").textContent = t("Ada perubahan belum disimpan.", "Unsaved changes."); });
-  cfgForm.addEventListener("keydown", e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); cfgForm.requestSubmit(); } });
-  form.addEventListener("keydown", e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); form.requestSubmit(); } });
+  cfgForm.addEventListener("keydown", e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); $("#cfg-save").click(); } });
+  form.addEventListener("keydown", e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); $("#go").click(); } });
   window.addEventListener("beforeunload", e => { if (cfgDirty || $(".editbox")) { e.preventDefault(); e.returnValue = ""; } });
 
   function confirmBtn(btn, prompt, action) {
@@ -363,14 +366,14 @@ const $ = s => document.querySelector(s);
     if (!file) return;
     const acts = $("#cookie-del").parentElement;
     try {
-      fillConfig(await api("/api/cookies", { method: "PUT", body: file }));
+      fillCookies(await api("/api/cookies", { method: "PUT", body: file }));
       say(acts, t("cookies.txt tersimpan dan langsung dipakai.", "cookies.txt saved and active immediately."), false);
     } catch (err) { say(acts, err.message); }
   };
   confirmBtn($("#cookie-del"), () => t("Ya, hapus cookies", "Yes, remove cookies"), async () => {
     const acts = $("#cookie-del").parentElement;
     try {
-      fillConfig(await api("/api/cookies", { method: "DELETE" }));
+      fillCookies(await api("/api/cookies", { method: "DELETE" }));
       say(acts, t("cookies.txt dihapus.", "cookies.txt removed."), false);
     } catch (err) { say(acts, err.message); }
   });
@@ -636,7 +639,7 @@ const $ = s => document.querySelector(s);
       row.querySelector(".prev").onclick = () => {
         const a = Math.floor(parseTime(row.querySelector(".t-start").value)), b = Math.ceil(parseTime(row.querySelector(".t-end").value));
         row.querySelector(".pv").innerHTML = job.video_id && !isNaN(a) && !isNaN(b)
-          ? `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(job.video_id)}?start=${a}&end=${b}&autoplay=1" allow="autoplay; encrypted-media" allowfullscreen title="Preview"></iframe>`
+          ? `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(job.video_id)}?start=${a}&end=${b}&autoplay=1" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen title="Preview"></iframe>`
           : `<p class="muted">${t("Format waktu salah. Contoh: 0:12:30", "Invalid time format. Example: 0:12:30")}</p>`;
       };
       list.append(row);

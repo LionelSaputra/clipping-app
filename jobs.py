@@ -106,9 +106,9 @@ def _busy(job):
 
 
 def _start(job, queued_for, run):
-    _dead.discard(job["id"])
     job["queued_for"], job["error"] = queued_for, None  # a retry must not show the last failure while it waits
     step(job, "queued", WAIT[queued_for])  # saved before the thread starts: a double click sees it queued
+    _dead.discard(job["id"])  # only after save succeeds: a full-disk failure must keep it deletable
     snapshot = dict(job)  # the run's thread changes job from now on; callers get a copy that stays put
 
     def _run():
@@ -177,5 +177,7 @@ def recover():
     for job in list(all()):
         if job.get("status") not in IDLE:
             job["error"] = "Server dimulai ulang sebelum job ini selesai. Silakan jalankan lagi."
-            with contextlib.suppress(OSError):
+            try:
                 step(job, "error", "Terhenti")
+            except OSError:  # disk full: mark dead so the user can still delete the job to free space
+                _dead.add(job["id"])

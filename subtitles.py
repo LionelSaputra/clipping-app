@@ -56,19 +56,29 @@ def refine_bounds(words, want_s, want_e, seg_len, pre=0.15, post=0.4):
         gap = words[k][0] - (words[k - 1][1] if k else 0.0)
         return gap > 0.6 or (k > 0 and bool(SENT_END.search(words[k - 1][2])))
 
-    starts = [w for k, w in enumerate(words) if want_s - 3 <= w[0] <= want_s + 2 and starts_sentence(k)]
-    first = (min(starts, key=lambda w: abs(w[0] - want_s)) if starts
-             else next((w for w in words if w[0] >= want_s - 0.6), None))
-    start = max(0.0, (first[0] if first else want_s) - pre)
+    starts = [(k, w) for k, w in enumerate(words) if want_s - 3 <= w[0] <= want_s + 2 and starts_sentence(k)]
+    first = (min(starts, key=lambda kw: abs(kw[1][0] - want_s)) if starts
+             else next(((k, w) for k, w in enumerate(words) if want_s - 0.6 <= w[0] <= want_s + 2), None))
+    if first:
+        fk, fw = first
+        prev_end = words[fk - 1][1] if fk > 0 else 0.0
+        start = max(0.0, min(fw[0], prev_end), fw[0] - pre)
+    else:
+        start = max(0.0, want_s)
 
-    ends = [w for k, w in enumerate(words) if w[1] > start + 5 and want_e - 4 <= w[1] <= want_e + 3
+    ends = [(k, w) for k, w in enumerate(words) if w[1] > start + 5 and want_e - 4 <= w[1] <= want_e + 3
             and (SENT_END.search(w[2]) or (k + 1 < len(words) and words[k + 1][0] - w[1] > 0.6))]
     if ends:
-        last = min(ends, key=lambda w: abs(w[1] - want_e))
+        last = min(ends, key=lambda kw: abs(kw[1][1] - want_e))
     else:
-        inside = [w for w in words if start < w[1] <= want_e + 1]
+        inside = [(k, w) for k, w in enumerate(words) if max(start, want_e - 4) < w[1] <= want_e + 1]
         last = inside[-1] if inside else None
-    end = min(seg_len, (last[1] if last else want_e) + post)
+    if last:
+        lk, lw = last
+        next_start = words[lk + 1][0] if lk + 1 < len(words) else seg_len
+        end = min(seg_len, max(lw[1], next_start), lw[1] + post)
+    else:
+        end = min(seg_len, want_e)
     if end - start < 5:
         return want_s, want_e  # degenerate; keep the AI's cut
     return round(start, 2), round(end, 2)
@@ -77,10 +87,17 @@ def refine_bounds(words, want_s, want_e, seg_len, pre=0.15, post=0.4):
 def snap_teaser(words, ts, te, cut_s, cut_e):
     """The AI's whole-second teaser -> (start, end) on word edges, 1.2-4 s, inside the clip and not at its very start."""
     ts, te = max(ts, cut_s), min(te, cut_e)
-    inside = [w for w in words if w[0] >= ts - 0.7 and w[1] <= te + 1.0]
-    a = inside[0][0] - 0.1 if inside else ts
-    ends = [w[1] + 0.25 for w in inside if w[1] + 0.25 <= a + 4]
-    b = min(ends[-1] if ends else min(te, a + 4), cut_e)
+    inside = [(k, w) for k, w in enumerate(words) if w[0] >= ts - 0.7 and w[1] <= te + 1.0]
+    if inside:
+        fk, fw = inside[0]
+        prev_end = words[fk - 1][1] if fk > 0 else cut_s
+        a = max(cut_s, min(fw[0], prev_end), fw[0] - 0.1)
+        ends = [min(cut_e, max(w[1], words[k + 1][0] if k + 1 < len(words) else cut_e), w[1] + 0.25)
+                for k, w in inside if w[1] <= a + 4]
+        ends = [e for e in ends if e <= a + 4]
+        b = min(ends[-1] if ends else min(te, a + 4), cut_e)
+    else:
+        a, b = ts, min(te, ts + 4, cut_e)
     return (round(a, 2), round(b, 2)) if b - a >= 1.2 and a >= cut_s + 4 else None
 
 
@@ -166,7 +183,7 @@ SUB_POS = {"bottom": (2, 520), "middle": (5, 0), "top": (8, 480)}  # (ASS alignm
 EMPH_COLOR = "#3CFF5A"  # punch words; differs from the default yellow current-word highlight
 
 
-def make_ass(words, st=None, title=None, end=0.0, max_gap=0.6, title_y=200, sub_pos=None):
+def make_ass(words, st=None, title=None, end=0.0, max_gap=0.6, title_y=200, sub_pos=None, cut=None):
     """Karaoke-style subs (current word highlighted) plus an optional title box at the top."""
     st = st or _DEFAULT_SUB
     align, margin_v = sub_pos or SUB_POS[st.sub_position]  # a layout may fix where subtitles must go
@@ -186,7 +203,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = [f"Dialogue: 1,{ass_time(0)},{ass_time(end)},Title,,0,0,0,,{ass_text(title)}"] if title else []
     groups, cur = [], []
     for w in words:
-        if cur and (len(cur) == st.sub_words or w[0] - cur[-1][1] > max_gap):
+        if cur and (len(cur) == st.sub_words or w[0] - cur[-1][1] > max_gap
+                    or (cut is not None and cur[-1][0] < cut - 1e-6 <= w[0])):
             groups.append(cur)
             cur = []
         cur.append(w)

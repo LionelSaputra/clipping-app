@@ -2,7 +2,7 @@
 import os
 
 import anthropic
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 import jobs
 from signals import fmt_ts, timeline
@@ -134,7 +134,7 @@ def ask(prompt, schema, effort="high"):
     return resp.parsed_output
 
 
-def pick_clips(lines, info, st, n, chat=(), loud=(), chat_until=None):
+def pick_clips(lines, info, st, n, chat=(), loud=(), chat_until=None, job_id=None):
     """First pass over the whole stream, then the strict editor pass on each candidate (unless disabled).
 
     Returns (clips, number proposed, rejected): <= n clips, or every first-pass candidate when the editor rejected all,
@@ -168,11 +168,16 @@ def pick_clips(lines, info, st, n, chat=(), loud=(), chat_until=None):
         raise RuntimeError("AI tidak menemukan momen yang cocok. Coba ubah durasi atau instruksi, lalu jalankan ulang.")
     if not st.ai_editor:
         return cands, len(cands), False
+    if job_id:
+        jobs.check_cancel(job_id)
     windows = "\n".join(
         f"### Candidate {i}: {fmt_ts(c['start_seconds'])}-{fmt_ts(c['end_seconds'])} (first pass: {c['reason']})\n"
         + "\n".join(t for s, t in events if c["start_seconds"] - 20 <= s <= c["end_seconds"] + 20)
         for i, c in enumerate(cands))
-    review = ask(EDITOR_PROMPT.format(**meta, windows=windows), Review)
+    try:
+        review = ask(EDITOR_PROMPT.format(**meta, windows=windows), Review)
+    except (anthropic.APIError, RuntimeError, ValueError):  # keep the paid first-pass candidates if editor fails
+        return cands, len(cands), False
     kept = clean_clips(apply_verdicts(review.verdicts, len(cands)), n, info.get("duration"), st.min_sec, st.max_sec)
     if not kept:
         return cands, len(cands), True

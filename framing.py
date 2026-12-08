@@ -200,8 +200,9 @@ def render(seg, idx, words, job_dir, st, title, cut_s, cut_e, teaser=None, keep=
         chain += f",drawbox=x=0:y=0:w=iw:h=ih:color=white@0.6:t=fill:enable='between(t,{tb - ta:.2f},{tb - ta + 0.1:.2f})'"
     show_title = title if st.title_overlay else None
     if words or show_title:
-        (job_dir / f"subs_{idx}.ass").write_text(make_ass(remap(words, pieces), st, show_title, total, **ass_layout),
-                                                 encoding="utf-8")
+        cut = round(teaser[1] - teaser[0], 2) if teaser else None
+        (job_dir / f"subs_{idx}.ass").write_text(
+            make_ass(remap(words, pieces), st, show_title, total, cut=cut, **ass_layout), encoding="utf-8")
         chain += f",subtitles=subs_{idx}.ass"  # relative path: avoids Windows drive-letter escaping in filters
     filters = pre + [f"{v}{chain}[v]"] + ([f"{a}loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]"] if audio else [])
     maps = ["-map", "[v]", "-map", "[aout]", "-c:a", "aac", "-b:a", "128k"] if audio else ["-map", "[v]"]

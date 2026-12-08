@@ -105,4 +105,6 @@ def test_crashed_thread_and_full_disk_recover(tmp_path, monkeypatch):
     job2, _ = new_job()
     jobs.step(job2, "rendering")
     monkeypatch.setattr(jobs, "save", lambda j: (_ for _ in ()).throw(OSError("disk full")))
-    jobs.recover()  # must not raise at startup
+    jobs.recover()  # must not raise at startup, and must mark job2 dead so it can be deleted to free disk
+    assert job2["id"] in jobs._dead
+    jobs.delete(job2["id"])

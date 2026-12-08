@@ -46,8 +46,11 @@ def test_job_lifecycle(monkeypatch):
     assert client.get(f"/api/jobs/{job['id']}").status_code == 404
 
 
-def test_only_clip_files_are_served():
-    assert client.get("/api/jobs/abcdefabcdef/job.json").status_code == 404
+def test_only_clip_files_are_served(monkeypatch):
+    monkeypatch.setattr(pipeline, "run_job", lambda job: None)
+    job = client.post("/api/jobs", json={"url": f"https://youtu.be/{VID}"}).json()
+    assert client.get(f"/api/jobs/{job['id']}/job.json").status_code == 404  # real file on disk, blocked by FILE_RE
+    assert client.get(f"/api/jobs/{job['id']}/..%5C_config.json").status_code == 404
     assert client.get("/api/jobs/..%2F..%2Fapp.py/x").status_code == 404
 
 
@@ -245,13 +248,32 @@ def test_a_blank_key_cannot_send_the_env_key_to_a_new_address(tmp_path, monkeypa
     assert client.post("/api/config", json={"anthropic_base_url": "https://attacker.example", "anthropic_api_key": "sk-own-99999999"}).status_code == 200
     r = client.post("/api/config", json={"anthropic_base_url": "https://attacker.example", "anthropic_api_key": ""})
     assert r.status_code == 400 and os.environ["ANTHROPIC_API_KEY"] == "sk-own-99999999"
+    # clearing BOTH the custom address and the saved key must work (e.g. revoking a leaked key)
+    r = client.post("/api/config", json={"anthropic_base_url": "", "anthropic_api_key": ""})
+    assert r.status_code == 200 and os.environ["ANTHROPIC_API_KEY"] == "sk-env-owner-key-1234"
 
 
 def test_config_rejects_stale_version(tmp_path, monkeypatch):
     _isolate_config(tmp_path, monkeypatch)
     v1 = client.get("/api/config").json()["version"]
-    assert client.post("/api/config", json={"keep_days": 5, "version": v1}).status_code == 200
+    r1 = client.post("/api/config", json={"keep_days": 5, "version": v1})
+    assert r1.status_code == 200
+    v2 = r1.json()["version"]
+    assert v2 > 0 and v2 == int(float(v2))  # fits JS Number precision without rounding
     assert client.post("/api/config", json={"keep_days": 7, "version": v1}).status_code == 409
+    assert client.post("/api/config", json={"keep_days": 7, "version": v2}).status_code == 200
+
+
+def test_removing_last_watched_channel_triggers_watch_sync(tmp_path, monkeypatch):
+    import threading
+    _isolate_config(tmp_path, monkeypatch)
+    ran = threading.Event()
+    monkeypatch.setattr(pipeline, "watch_once", lambda: ran.set())
+    assert client.post("/api/config", json={"watch_channels": ["https://www.youtube.com/@ch"]}).status_code == 200
+    assert ran.wait(2)
+    ran.clear()
+    assert client.post("/api/config", json={"watch_channels": []}).status_code == 200
+    assert ran.wait(2)
 
 
 def test_remote_client_cannot_spoof_localhost_host_header(monkeypatch):

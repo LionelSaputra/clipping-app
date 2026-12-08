@@ -123,9 +123,11 @@ def test_refine_bounds_snaps_to_sentences():
     from pipeline import refine_bounds
     words = [(0.2, 0.6, "jadi"), (0.6, 1.0, "gitu."), (2.0, 2.4, "Terus"), (2.4, 2.8, "dia"), (2.8, 3.3, "bilang"),
              (10.0, 10.5, "kocak"), (10.5, 11.0, "banget!"), (11.1, 11.5, "Nah"), (11.5, 12.0, "terus")]
-    # AI asked for 2.6-11.6: start mid-sentence, end mid-word -> snap to "Terus" and just after "banget!"
-    assert refine_bounds(words, 2.6, 11.6, 14.0) == (1.85, 11.4)
+    # AI asked for 2.6-11.6: start mid-sentence, end mid-word -> snap to "Terus" and right before "Nah"
+    assert refine_bounds(words, 2.6, 11.6, 14.0) == (1.85, 11.1)
     assert refine_bounds([], 3.0, 40.0, 47.0) == (3.0, 40.0)
+    # wordless scream at start and wordless action at end must not be chopped off by distant words
+    assert refine_bounds([(15.0, 15.5, "halo.")], 2.0, 30.0, 35.0) == (2.0, 30.0)
 
 
 def test_chat_peaks_finds_laughing_bursts():
@@ -254,7 +256,7 @@ def test_apply_fixes_marks_emphasis_and_make_ass_colours_it():
 def test_snap_teaser_uses_word_edges_and_rejects_bad_spots():
     from pipeline import snap_teaser
     words = [(19.6, 20.0, "mati"), (20.0, 20.5, "lu"), (20.5, 21.4, "raja"), (21.4, 23.0, "iblis!"), (23.0, 26.0, "x")]
-    assert snap_teaser(words, 20.0, 22.0, 5.0, 40.0) == (19.5, 23.25)
+    assert snap_teaser(words, 20.0, 22.0, 5.0, 40.0) == (19.5, 23.0)
     assert snap_teaser(words, 20.0, 22.0, 17.0, 40.0) is None  # right at the clip start: no point teasing it
     assert snap_teaser([], 30.0, 30.5, 5.0, 40.0) is None  # too short
 
@@ -493,7 +495,7 @@ def test_produce_keeps_the_payoff_and_drops_a_teaser_that_would_break_the_max(tm
         st = Settings(crop="center", sub_ai_fix=False, upload_drive=False, cut_silence=False, min_sec=10, max_sec=max_sec)
         c = _produce(tmp_path / name, monkeypatch, st, words)[0]["clips"][0]
         # the end is never pulled back before the payoff; the teaser plays only if the total stays in budget
-        assert (c["start_seconds"], c["end_seconds"]) == (97.55, 128.1) and c["teaser"] is teaser
+        assert (c["start_seconds"], c["end_seconds"]) == (97.55, 127.7) and c["teaser"] is teaser
         assert c["duration"] <= max(max_sec, 25) + SNAP_SLACK
 
 
@@ -866,16 +868,20 @@ def test_transcribe_groq_cleans_up_on_error_and_respects_cancel(tmp_path, monkey
     monkeypatch.setattr(pipeline, "ffmpeg", fake_ffmpeg)
 
     # HTTP 429 error still cleans up temporary chunks
+    slept = []
+    monkeypatch.setattr(pipeline.time, "sleep", lambda s: slept.append(s))
+
     class ErrClient:
         def __init__(self, timeout): pass
         def __enter__(self): return self
         def __exit__(self, *a): pass
         def post(self, url, **kw):
-            return httpx.Response(429, request=httpx.Request("POST", url))
+            return httpx.Response(429, headers={"retry-after": "2"}, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(httpx, "Client", ErrClient)
     with pytest.raises(httpx.HTTPStatusError):
         pipeline.transcribe_groq(audio)
+    assert sum(slept) == 12.0  # 6 retries x 2s
     assert not list(job_dir.glob("chunk_*.mp3"))
 
     # Cancel after first chunk stops before second chunk and cleans up
@@ -952,3 +958,108 @@ def test_watch_uses_shorter_delay_with_groq_key(tmp_path, monkeypatch):
     assert started == []
     pipeline.watch_once(now=2000 + pipeline.GROQ_WATCH_DELAY)
     assert started == ["https://www.youtube.com/watch?v=new1"]
+
+
+def test_transcribe_groq_retries_429_and_keeps_completed_chunks(tmp_path, monkeypatch):
+    import httpx
+    import pipeline
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_secret_123456")
+    job_dir = tmp_path / "abcabcabcabc"
+    job_dir.mkdir()
+    audio = job_dir / "audio.m4a"
+    audio.write_bytes(b"fake")
+    monkeypatch.setattr(pipeline, "ffmpeg", lambda *a, cwd: [(cwd / f"chunk_00{i}.mp3").write_bytes(b"x") for i in (0, 1)])
+    monkeypatch.setattr(pipeline.time, "sleep", lambda s: None)
+    calls = []
+
+    class FlakyClient:
+        def __init__(self, timeout): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def post(self, url, files, **kw):
+            name = files["file"][0]
+            calls.append(name)
+            if name == "chunk_001.mp3" and calls.count("chunk_001.mp3") == 1:
+                return httpx.Response(429, headers={"retry-after": "1"}, request=httpx.Request("POST", url))
+            return httpx.Response(200, json={"duration": 10.0, "segments": [{"start": 0, "end": 1, "text": name}],
+                                             "words": [{"start": 0, "end": 1, "word": name}]},
+                                  request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "Client", FlakyClient)
+    lines, _ = pipeline.transcribe_groq(audio)
+    assert [t for _, _, t in lines] == ["chunk_000.mp3", "chunk_001.mp3"]
+    assert calls == ["chunk_000.mp3", "chunk_001.mp3", "chunk_001.mp3"]
+
+
+def test_make_ass_splits_subtitle_group_at_teaser_cut():
+    words = [(1.5, 2.0, "BELAKANG!"), (2.0, 2.4, "kata0"), (2.4, 2.8, "kata1")]
+    ass = make_ass(words, cut=2.0)
+    events = [l for l in ass.splitlines() if l.startswith("Dialogue")]
+    assert "BELAKANG!" in events[0] and "KATA0" not in events[0]
+    assert "BELAKANG!" not in events[1] and "KATA0" in events[1] and "KATA1" in events[1]
+
+
+def test_editor_failure_falls_back_to_first_pass_and_cancel_stops_before_editor(tmp_path, monkeypatch):
+    import pytest
+    import pipeline
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
+    from pipeline import Clip, ClipList, Settings, pick_clips
+    calls = []
+
+    def flaky_ask(prompt, schema, effort="high"):
+        calls.append(schema.__name__)
+        if schema is ClipList:
+            return ClipList(clips=[Clip(start="0:01:00", end="0:01:40", score=85, reason="R", hook_text="H", title="T",
+                                        caption="C", hashtags=["a"])])
+        raise RuntimeError("editor 529 overloaded")
+
+    monkeypatch.setattr(pipeline.ai_select, "ask", flaky_ask)
+    monkeypatch.setattr(pipeline.ai_select, "taste", lambda: [])
+    kept, proposed, rejected = pick_clips(LINES, INFO, Settings(ai_editor=True), 3)
+    assert len(kept) == 1 and proposed == 1 and rejected is False and calls == ["ClipList", "Review"]
+
+    # Cancel before editor stops the second paid Claude call
+    job = {"id": "abcdefabcdef"}
+    jobs.step(job, "picking")
+    calls.clear()
+
+    def cancel_during_first(prompt, schema, effort="high"):
+        calls.append(schema.__name__)
+        jobs.cancel(job["id"])
+        return ClipList(clips=[Clip(start="0:01:00", end="0:01:40", score=85, reason="R", hook_text="H", title="T",
+                                    caption="C", hashtags=["a"])])
+
+    monkeypatch.setattr(pipeline.ai_select, "ask", cancel_during_first)
+    with pytest.raises(jobs.Cancelled):
+        pick_clips(LINES, INFO, Settings(ai_editor=True), 3, job_id=job["id"])
+    assert calls == ["ClipList"]
+
+
+def test_drive_timeout_bytes_stderr_and_missing_anthropic_key_friendly_error(tmp_path, monkeypatch):
+    import subprocess
+    import pipeline
+    assert "API key Claude" in pipeline.friendly_error(RuntimeError("Could not resolve authentication method"))
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "drive_state", lambda: "ready")
+    monkeypatch.setattr(pipeline, "upload_to_drive",
+                        lambda *a: (_ for _ in ()).throw(subprocess.TimeoutExpired("rclone", 3600, stderr=b"timed out")))
+    job, d = _produce(tmp_path, monkeypatch, pipeline.Settings(upload_drive=True, subtitles=False, teaser=False, cut_silence=False))
+    assert job["clips"][0]["drive_error"] == "timed out" and (d / job["clips"][0]["file"]).is_file()
+
+
+def test_watch_skips_video_already_clipped_manually(tmp_path, monkeypatch):
+    import pipeline
+    monkeypatch.setattr(jobs, "DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "WATCH_FILE", tmp_path / "watch.json")
+    monkeypatch.setattr(pipeline, "load_config", lambda: pipeline.Config(watch_channels=["https://www.youtube.com/@ch"]))
+    monkeypatch.setattr(pipeline, "load_settings", lambda: pipeline.Settings(review=False))
+    manual = {"id": "111111111111", "url": "https://www.youtube.com/watch?v=manual12345", "video_id": "manual12345", "status": "done"}
+    jobs.save(manual)
+    streams, started = ["old1"], []
+    monkeypatch.setattr(pipeline, "finished_streams", lambda ch: list(streams))
+    monkeypatch.setattr(pipeline, "start_job", lambda url, st, **kw: started.append(url))
+    pipeline.watch_once(now=1000)
+    streams.insert(0, "manual12345")
+    pipeline.watch_once(now=2000)
+    pipeline.watch_once(now=2000 + pipeline.WATCH_DELAY + 10)
+    assert started == []

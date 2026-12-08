@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -16,15 +17,43 @@ from pydantic import BaseModel, Field
 import pipeline  # loads .env first
 import jobs
 
+# Windows registry can map .js to text/plain, which breaks script execution under X-Content-Type-Options: nosniff.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+
 APP_PASSWORD = os.environ.get("APP_PASSWORD")  # set on the VPS, or anyone can spend your API credits
 YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
 FILE_RE = re.compile(r"clip_\d+\.mp4|thumb_\d+\.jpg")
 
+
+def _acquire_server_lock(path):
+    """Non-blocking OS lock so a second accidental server launch does not run recover() on active jobs."""
+    fh = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            if path.stat().st_size == 0:
+                fh.write(b"0")
+                fh.flush()
+                fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except OSError:
+        fh.close()
+        return None
+
+
 app = FastAPI()
 jobs.DIR.mkdir(parents=True, exist_ok=True)
-jobs.recover()
-pipeline.sweep_old_files()
-threading.Thread(target=pipeline.watch_loop, daemon=True).start()
+_server_lock = _acquire_server_lock(jobs.DIR / "_server.lock")
+if _server_lock:
+    jobs.recover()
+    pipeline.sweep_old_files()
+    threading.Thread(target=pipeline.watch_loop, daemon=True).start()
 
 
 def _refuse(code):
@@ -117,7 +146,7 @@ def channel_url(url):
 
 def _config_version():
     try:
-        return pipeline.CONFIG_FILE.stat().st_mtime_ns
+        return pipeline.CONFIG_FILE.stat().st_mtime_ns // 1000  # microseconds: fits safely in JS Number (53-bit)
     except OSError:
         return 0
 
@@ -171,13 +200,13 @@ def set_config(body: ConfigIn):
         key = old.anthropic_api_key if body.anthropic_api_key is None else typed
         gkey = old.groq_api_key if body.groq_api_key is None else body.groq_api_key.strip()
         new_base = base(body.anthropic_base_url)
-        if not typed and new_base != base(old.anthropic_base_url):
+        if key and not typed and new_base != base(old.anthropic_base_url):
             raise HTTPException(400, "Isi ulang API key saat mengganti alamat API.")
         if not key and new_base != base(""):
             raise HTTPException(400, "Alamat API khusus butuh API key sendiri. Isi API key, atau kosongkan alamat API dulu.")
         pipeline.save_config(pipeline.Config(**body.model_dump(exclude={"anthropic_api_key", "groq_api_key", "watch_channels", "version"}),
                                              anthropic_api_key=key, groq_api_key=gkey, watch_channels=chans))
-    if set(chans) - set(old.watch_channels):  # a new channel: record its current streams now, so none of them is clipped
+    if set(chans) ^ set(old.watch_channels):  # added or removed channels: sync watch state right away
         threading.Thread(target=pipeline.watch_once, daemon=True).start()
     return get_config()
 

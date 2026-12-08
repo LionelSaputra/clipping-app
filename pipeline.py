@@ -257,11 +257,27 @@ def transcribe_groq(audio_path, job_id=None):
                "chunk_%03d.mp3", cwd=d)
         with httpx.Client(timeout=300) as client:
             for chunk in sorted(d.glob("chunk_*.mp3")):
-                if job_id:
-                    check_cancel(job_id)
-                with chunk.open("rb") as fh:
-                    r = client.post(GROQ_URL, headers=headers, data=form,
-                                    files={"file": (chunk.name, fh, "audio/mpeg")})
+                r = None
+                for attempt in range(7):  # retry Groq 429 up to 6 times so long streams don't lose earlier chunks
+                    if job_id:
+                        check_cancel(job_id)
+                    with chunk.open("rb") as fh:
+                        r = client.post(GROQ_URL, headers=headers, data=form,
+                                        files={"file": (chunk.name, fh, "audio/mpeg")})
+                    if r.status_code != 429 or attempt == 6:
+                        break
+                    try:
+                        wait = max(1.0, float(r.headers.get("retry-after") or 10))
+                    except ValueError:
+                        wait = 10.0
+                    rem = wait
+                    while rem > 0:
+                        if job_id:
+                            check_cancel(job_id)
+                        step_s = min(1.0, rem)
+                        time.sleep(step_s)
+                        rem -= step_s
+                assert r is not None
                 r.raise_for_status()
                 data = r.json()
                 chunk_lines = []
@@ -406,6 +422,7 @@ def download_range(url, start, end, out_stem):
         outtmpl=str(out_stem) + ".%(ext)s",
         download_ranges=yt_dlp.utils.download_range_func(None, [(start, end)]),  # type: ignore[attr-defined]
         force_keyframes_at_cuts=True,
+        external_downloader_args={"ffmpeg_o": ["-preset", "ultrafast", "-crf", "18"]},
         merge_output_format="mp4",
     )
     with yt_dlp.YoutubeDL(opts) as y:
@@ -509,7 +526,8 @@ def analyze(job, st):
          + (f" dan {len(msgs)} pesan chat" if msgs else "") + (", lalu editor AI menyaringnya..." if st.ai_editor else "..."))
     n = min(20, st.max_clips * 2 if st.review else st.max_clips + 3)
     job["candidates"], job["proposed"], job["editor_rejected"] = pick_clips(
-        lines, info, st, n, chat_peaks(msgs, job["duration"]), audio_peaks(db), msgs[-1][0] if msgs else None)
+        lines, info, st, n, chat_peaks(msgs, job["duration"]), audio_peaks(db), msgs[-1][0] if msgs else None,
+        job_id=job["id"])
     save(job)
 
 
@@ -565,7 +583,8 @@ def produce(job, st, picks):
             try:
                 meta |= upload_to_drive(job, i, meta, job_dir)
             except (OSError, subprocess.SubprocessError) as err:  # keep the local file so nothing is lost
-                meta["drive_error"] = (getattr(err, "stderr", None) or str(err))[-500:]
+                raw_err = getattr(err, "stderr", None) or str(err)
+                meta["drive_error"] = (raw_err.decode(errors="replace") if isinstance(raw_err, bytes) else raw_err)[-500:]
             else:
                 with suppress(OSError):  # small VPS disk: the Drive copy is the keeper now (in use: the sweep gets it)
                     (job_dir / file).unlink()
@@ -616,7 +635,7 @@ def friendly_error(e):
         return "Video ini khusus member channel. Upload cookies.txt dari akun yang menjadi member, lalu jalankan lagi."
     if "private video" in t:
         return "Video ini privat, jadi tidak bisa diambil."
-    if isinstance(e, anthropic.AuthenticationError) or "api_key client option" in t:
+    if isinstance(e, anthropic.AuthenticationError) or "api_key client option" in t or "could not resolve authentication method" in t:
         return "API key Claude salah atau belum diisi. Atur di menu Pengaturan."
     if isinstance(e, anthropic.NotFoundError):
         return "Model Claude atau alamat API tidak ditemukan. Cek di menu Pengaturan."
@@ -646,6 +665,7 @@ def run_job(job, picks=None, upload_only=False):
             st = Settings(**(job.get("settings") or {}))
             if picks is None:
                 analyze(job, st)
+                check_cancel(job["id"])
                 if job["editor_rejected"]:
                     step(job, "review", f"Editor AI menilai semua {len(job['candidates'])} momen kurang menarik untuk "
                                         "TikTok. Kalau ada yang menurutmu layak, centang lalu klik Render.")
@@ -706,6 +726,8 @@ def watch_once(now=None):
         seen, errors = state.setdefault("seen", {}), {}
         channels = load_config().watch_channels
         delay = GROQ_WATCH_DELAY if os.environ.get("GROQ_API_KEY") else WATCH_DELAY
+        existing = {j.get("video_id") or (m.group(1) if (m := re.search(r"[?&]v=([\w-]{11})", j.get("url") or "")) else None)
+                    for j in jobs.all() if j.get("status") not in ("error", "cancelled")}
         state["pending"] = {ch: p for ch, p in (state.get("pending") or {}).items() if ch in channels}
         for ch in list(seen):  # a removed channel forgets its streams: re-adding it gets a fresh first look
             if ch not in channels:
@@ -725,6 +747,10 @@ def watch_once(now=None):
                     del pending[old_vid]
             for vid in ids:
                 if vid in seen[ch]:
+                    continue
+                if vid in existing:
+                    seen[ch].insert(0, vid)
+                    pending.pop(vid, None)
                     continue
                 if now - pending.setdefault(vid, now) >= delay:
                     start_job(f"https://www.youtube.com/watch?v={vid}",
